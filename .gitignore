@@ -1,0 +1,34 @@
+# Python environments
+.venv/
+venv/
+env/
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environment variables and secrets
+.env
+.env.*
+
+# IDE and editor settings
+.idea/
+.vscode/
+*.code-workspace
+
+# Generated temporary files and logs
+*.tmp
+*.temp
+*.log
+*.swp
+*.swo
+
+# Local generated data; keep directory placeholders tracked
+data/processed/*
+!data/processed/.gitkeep
+data/exports/*
+!data/exports/.gitkeep

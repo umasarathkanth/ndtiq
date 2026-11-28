@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+streamlit
+opencv-python
+pytesseract
+pymupdf
+pandas
+pydantic
+python-multipart
+pillow

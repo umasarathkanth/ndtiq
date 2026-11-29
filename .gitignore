@@ -28,7 +28,13 @@ __pycache__/
 *.swo
 
 # Local generated data; keep directory placeholders tracked
+data/raw/*
+!data/raw/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
+data/ground_truth/*
+!data/ground_truth/.gitkeep
 data/exports/*
 !data/exports/.gitkeep
+/exports/*
+!/exports/.gitkeep

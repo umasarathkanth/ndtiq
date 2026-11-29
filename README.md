@@ -45,16 +45,21 @@ The isolated OCR service has its own dependencies in
   - `ocr/`: HTTP client adapter that preprocesses image bytes and calls the
     standalone OCR service; not yet wired into an application endpoint.
   - `extraction/`: planned structured-field extraction.
+  - `annotation/`: local Streamlit workflow for independent ground-truth
+    annotation of original reports.
   - `validation/`: Pydantic v2 contracts for extraction, ground truth, review,
     and evaluation records, including validation of the local extraction
-    artifact. Review and evaluation workflows remain planned.
+    artifact.
 - `docker/ocr/`: containerized FastAPI service that runs Tesseract and exposes
   health and image OCR endpoints.
 - `docker-compose.yml`: local configuration for the OCR service on port 8001.
 - `data/raw/`: placeholder for source reports.
 - `data/processed/`: placeholder for generated intermediate data.
+- `data/ground_truth/`: local finalized annotation records (Git-ignored).
 - `data/exports/`: placeholder for exported records.
-- `tests/`: unit tests for preprocessing, the OCR client, and data contracts.
+- `streamlit_app.py`: entry point for the local annotation interface.
+- `tests/`: unit tests for preprocessing, the OCR client, data contracts, and
+  the blinded annotation workflow.
 - `docs/`: placeholder for project documentation.
 
 The preprocessing package contains a standalone image processor, and the OCR
@@ -64,10 +69,10 @@ client and service are not yet wired into the main document workflow.
 ## Development status
 
 **Current status: project scaffold, preprocessing component, OCR client,
-containerized OCR service, and versioned Pydantic data contracts.** The
-`report_002` extraction artifact has been migrated and validates against the
-extraction contract. Ground-truth, review, and evaluation models are defined;
-their annotation, review, and evaluation workflows are not implemented.
+containerized OCR service, versioned Pydantic data contracts, and a local
+blinded ground-truth annotation workflow.** The `report_002` extraction
+artifact validates against the extraction contract. Review-event storage and
+evaluation workflows are not implemented.
 
 The OCR client accepts image bytes, preprocesses them, sends the resulting PNG
 to the Docker service, and returns typed text, word confidence, and
@@ -78,6 +83,22 @@ English language data, and returns recognized text with word-level bounding
 boxes and confidence values. It has been verified using Docker Compose and a
 temporary test image.
 
-The main application's document ingestion and orchestration, field extraction,
-validation, review workflows, user interfaces, and exports remain planned
-work.
+The annotation UI reads source documents from `data/raw/` and reads existing
+ground-truth records only to display revision counts and determine the next
+revision and its predecessor. JPG/PNG files are displayed directly; PDF pages
+are rendered in memory by PyMuPDF. Ground truth is written only after explicit
+finalization, under
+`data/ground_truth/{document_id}/{ground_truth_record_id}.json`. The existing
+ignore rule protects these files. The annotation path does not load OCR
+evidence or extraction predictions. Document IDs use the existing `report_002`
+ID for that exact source-byte version and content hashes for other source
+versions.
+
+Run the local annotation interface from the project root with:
+
+```powershell
+python -m streamlit run streamlit_app.py
+```
+
+Document ingestion/orchestration, field extraction, review-event workflows,
+evaluation, and exports remain planned work.

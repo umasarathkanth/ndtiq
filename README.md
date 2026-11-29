@@ -39,7 +39,8 @@ The isolated OCR service has its own dependencies in
 ## Initial architecture
 
 - `app/`: Python application package and feature modules.
-  - `preprocessing/`: planned document/image preprocessing.
+  - `preprocessing/`: standalone OpenCV image preprocessing component; not yet
+    integrated into the document workflow.
   - `ocr/`: planned integration with the standalone OCR service.
   - `extraction/`: planned structured-field extraction.
   - `validation/`: planned validation and uncertainty handling.
@@ -49,21 +50,27 @@ The isolated OCR service has its own dependencies in
 - `data/raw/`: placeholder for source reports.
 - `data/processed/`: placeholder for generated intermediate data.
 - `data/exports/`: placeholder for exported records.
-- `tests/`: placeholder for automated tests.
+- `tests/`: unit tests for the standalone preprocessing component.
 - `docs/`: placeholder for project documentation.
 
-The application package and data/test/docs directories currently contain only
-package markers or `.gitkeep` placeholders. The OCR service is implemented and
-verified independently; the main application does not yet call it.
+The preprocessing package contains a standalone image processor, and the tests
+include its unit tests. The OCR service is implemented and verified
+independently; neither component is integrated into the main document
+workflow.
 
 ## Development status
 
-**Current status: project scaffold and standalone containerized OCR service.**
+**Current status: project scaffold, standalone preprocessing component, and
+containerized OCR service.** The OpenCV image processor accepts encoded image
+bytes and returns a preprocessed PNG; its unit tests verify decoding,
+binarization, and preservation of the input bytes. It is not yet integrated
+into the main application or OCR service.
+
 The Docker service provides `GET /health` and `POST /ocr`, uses Tesseract with
 English language data, and returns recognized text with word-level bounding
 boxes and confidence values. It has been verified using Docker Compose and a
 temporary test image.
 
-The main application's document ingestion, preprocessing, OCR-service
-integration, field extraction, validation, review workflows, user interfaces,
-and exports remain planned work.
+The main application's document ingestion, preprocessing/OCR integration,
+field extraction, validation, review workflows, user interfaces, and exports
+remain planned work.

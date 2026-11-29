@@ -24,7 +24,6 @@ VALUE_ACTIONS = {
 
 
 def render_review_app() -> None:
-    st.set_page_config(page_title="NDTiQ Human Review", layout="wide")
     st.title("NDTiQ — Extraction review")
     st.caption(
         "Review immutable extraction predictions against the original source. "

@@ -16,8 +16,9 @@ values for human review.
 - Identify uncertain values and support human review and correction.
 - Export corrected records as JSON and CSV.
 
-Most objectives remain planned. A standalone containerized OCR endpoint has
-since been implemented and is now used by a local document-processing service.
+The local workflow now supports document processing, independent annotation,
+human review, and evaluation. Extraction remains conservative and focused on
+UT inspection reports; JSON and CSV export are planned.
 
 ## Fields to extract
 
@@ -30,8 +31,8 @@ since been implemented and is now used by a local document-processing service.
 
 ## Planned technology stack
 
-Python, FastAPI, Streamlit, OpenCV, Tesseract OCR, PyMuPDF, Pydantic, and
-Pandas, and HTTPX for the OCR service client. The main application's
+Python, FastAPI, Streamlit, OpenCV, Tesseract OCR, PyMuPDF, Pydantic, Pandas,
+and HTTPX for the OCR service client. The main application's
 dependencies are listed in `requirements.txt`.
 The isolated OCR service has its own dependencies in
 `docker/ocr/requirements.txt` and runs Tesseract inside Docker.
@@ -47,6 +48,11 @@ The isolated OCR service has its own dependencies in
   - `pipeline/`: content-validated PDF/JPG/PNG processing, page OCR, initial
     UT field candidates, Pydantic record validation, and exclusive extraction
     storage.
+  - `uploads.py`: bounded upload validation, content-ID source persistence,
+    duplicate detection, and the handoff to the processing service.
+  - `processing_ui.py`: upload and extraction-result presentation, separated
+    from the processing service.
+  - `streamlit_app.py`: unified local workflow navigation and page routing.
   - `extraction/`: reserved for future extraction modules outside the current
     UT candidate extractor.
   - `annotation/`: local Streamlit workflow for independent ground-truth
@@ -61,12 +67,12 @@ The isolated OCR service has its own dependencies in
 - `docker/ocr/`: containerized FastAPI service that runs Tesseract and exposes
   health and image OCR endpoints.
 - `docker-compose.yml`: local configuration for the OCR service on port 8001.
-- `data/raw/`: placeholder for source reports.
+- `data/raw/`: local source reports and uploads (Git-ignored except `.gitkeep`).
 - `data/processed/`: placeholder for generated intermediate data.
 - `data/ground_truth/`: local finalized annotation records (Git-ignored).
 - `data/evaluations/`: local immutable evaluation snapshots (Git-ignored).
 - `data/exports/`: placeholder for exported records.
-- `streamlit_app.py`: entry point for the local annotation interface.
+- `streamlit_app.py`: legacy entry point for the local annotation interface.
 - `review_app.py`: entry point for the local human-review interface.
 - `evaluation_app.py`: entry point for the evaluation interface.
 - `tests/`: unit tests for preprocessing, the OCR client, data contracts, and
@@ -110,9 +116,10 @@ evidence or extraction predictions. Document IDs use the existing `report_002`
 ID for that exact source-byte version and content hashes for other source
 versions.
 
-The review UI runs separately from the annotation interface. It lists
-validated extraction records from `data/extracted/`, loads the corresponding
-original source from `data/raw/`, and displays field predictions, OCR
+The review workflow is a separate module, available from the unified shell and
+the standalone `review_app.py` entry point. It lists validated extraction
+records from `data/extracted/`, loads the corresponding original source from
+`data/raw/`, and displays field predictions, OCR
 confidence, confidence flags, page/source boxes, and prior review events.
 Reviewers explicitly start the active-time timer and submit each action
 individually. Events are Pydantic-validated and stored under
@@ -123,8 +130,9 @@ its label, page, and optional source location in the event's `reason` because
 the current review contract has no dedicated missed-field label/reference
 properties. Reviewer identity is self-reported, not authenticated.
 
-The evaluation UI compares an extraction with a selected completed
-ground-truth revision and saves only after explicit finalization. It uses exact
+The evaluation workflow is available from the unified shell and the standalone
+`evaluation_app.py` entry point. It compares an extraction with a selected
+completed ground-truth revision and saves only after explicit finalization. It uses exact
 normalized labels for automatic alignment (not fuzzy matching), uses
 ground-truth occurrence plus source reading order for unambiguous repeated
 labels, and requires manual choices when alignment is ambiguous. Only
@@ -164,15 +172,36 @@ Total processing time runs through contract validation and excludes the final
 storage write. Large same-line gaps are treated as layout uncertainty so text
 from an adjacent column is not appended as a field value. No annotation,
 review, or evaluation record is created by processing. The pipeline API is
-available as `DocumentProcessingService` in `app/pipeline`; a unified user
-interface is not part of this step.
+available as `DocumentProcessingService` in `app/pipeline`.
+
+The unified local Streamlit shell is available at `app/streamlit_app.py`.
+Document Processing accepts PDF, JPG, and PNG files up to 20 MiB, checks their
+content using the existing source loader, and stores them in `data/raw/` under
+a safe filename containing the existing content-derived document ID. Repeated
+uploads with identical bytes reuse the existing source and, when available, the
+latest extraction record. A separate explicit reprocess action creates a new
+immutable extraction revision through the existing pipeline. The page shows
+processing status, document and extraction IDs, page count, duration, and
+candidate sections and fields. Extraction results show
+OCR confidence and review recommendations; candidates are not marked as
+verified. Ground Truth Annotation
+continues to load only original source documents and does not display
+predictions. Human Review and Evaluation route to their existing workflows.
+Export is currently a navigation placeholder and creates no files.
 
 For an actual local Docker OCR smoke test using only a synthetic page, see
 [`docs/pipeline-smoke-test.md`](docs/pipeline-smoke-test.md). Automated tests
 mock the OCR client; the Docker integration has not been run as part of the
 unit test suite.
 
-Run the local evaluation interface from the project root with:
+Run the unified application from the project root with:
+
+```powershell
+python -m streamlit run app/streamlit_app.py
+```
+
+The existing standalone workflow entry points remain available. Run the local
+evaluation interface from the project root with:
 
 ```powershell
 python -m streamlit run evaluation_app.py
@@ -190,5 +219,5 @@ Run the local annotation interface from the project root with:
 python -m streamlit run streamlit_app.py
 ```
 
-Unified UI integration and exports remain planned work. UT field extraction in
-this step is conservative and requires human verification.
+JSON and CSV exports remain planned work. UT field extraction is conservative
+and requires human verification.

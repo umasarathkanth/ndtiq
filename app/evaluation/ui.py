@@ -24,7 +24,6 @@ from app.validation.ground_truth import GroundTruthField, GroundTruthRecord
 
 
 def render_evaluation_app() -> None:
-    st.set_page_config(page_title="NDTiQ Evaluation", layout="wide")
     st.title("NDTiQ — Extraction evaluation")
     st.caption(
         "Compare immutable extraction predictions with finalized, independent "

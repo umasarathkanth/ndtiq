@@ -19,7 +19,6 @@ PANE_HEIGHT_PX = 700
 
 
 def render_app() -> None:
-    st.set_page_config(page_title="NDTiQ Ground Truth", layout="wide")
     st.title("NDTiQ — Ground-truth annotation")
     st.caption(
         "Inspect the original source document and transcribe independently. "

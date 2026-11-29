@@ -6,6 +6,6 @@ opencv-python
 pytesseract
 pymupdf
 pandas
-pydantic
+pydantic>=2,<3
 python-multipart
 pillow

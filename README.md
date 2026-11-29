@@ -45,14 +45,16 @@ The isolated OCR service has its own dependencies in
   - `ocr/`: HTTP client adapter that preprocesses image bytes and calls the
     standalone OCR service; not yet wired into an application endpoint.
   - `extraction/`: planned structured-field extraction.
-  - `validation/`: planned validation and uncertainty handling.
+  - `validation/`: Pydantic v2 contracts for extraction, ground truth, review,
+    and evaluation records, including validation of the local extraction
+    artifact. Review and evaluation workflows remain planned.
 - `docker/ocr/`: containerized FastAPI service that runs Tesseract and exposes
   health and image OCR endpoints.
 - `docker-compose.yml`: local configuration for the OCR service on port 8001.
 - `data/raw/`: placeholder for source reports.
 - `data/processed/`: placeholder for generated intermediate data.
 - `data/exports/`: placeholder for exported records.
-- `tests/`: unit tests for the standalone preprocessing component.
+- `tests/`: unit tests for preprocessing, the OCR client, and data contracts.
 - `docs/`: placeholder for project documentation.
 
 The preprocessing package contains a standalone image processor, and the OCR
@@ -61,11 +63,15 @@ client and service are not yet wired into the main document workflow.
 
 ## Development status
 
-**Current status: project scaffold, preprocessing component, OCR client, and
-containerized OCR service.** The OCR client accepts image bytes, preprocesses
-them, sends the resulting PNG to the Docker service, and returns typed text,
-word confidence, and bounding-box data. It is not yet called by a main
-application endpoint.
+**Current status: project scaffold, preprocessing component, OCR client,
+containerized OCR service, and versioned Pydantic data contracts.** The
+`report_002` extraction artifact has been migrated and validates against the
+extraction contract. Ground-truth, review, and evaluation models are defined;
+their annotation, review, and evaluation workflows are not implemented.
+
+The OCR client accepts image bytes, preprocesses them, sends the resulting PNG
+to the Docker service, and returns typed text, word confidence, and
+bounding-box data. It is not yet called by a main application endpoint.
 
 The Docker service provides `GET /health` and `POST /ocr`, uses Tesseract with
 English language data, and returns recognized text with word-level bounding

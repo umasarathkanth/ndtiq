@@ -16,7 +16,9 @@ values for human review.
 - Identify uncertain values and support human review and correction.
 - Export corrected records as JSON and CSV.
 
-These are planned objectives; they are not implemented in the initial scaffold.
+Most objectives remain planned. A standalone containerized OCR endpoint has
+since been implemented, but it is not yet integrated with the main application
+or report-processing workflow.
 
 ## Fields to extract
 
@@ -30,28 +32,38 @@ These are planned objectives; they are not implemented in the initial scaffold.
 ## Planned technology stack
 
 Python, FastAPI, Streamlit, OpenCV, Tesseract OCR, PyMuPDF, Pydantic, and
-Pandas. These dependencies are listed in `requirements.txt` but have not been
-installed as part of this initialization.
+Pandas. The main application's dependencies are listed in `requirements.txt`.
+The isolated OCR service has its own dependencies in
+`docker/ocr/requirements.txt` and runs Tesseract inside Docker.
 
 ## Initial architecture
 
 - `app/`: Python application package and feature modules.
   - `preprocessing/`: planned document/image preprocessing.
-  - `ocr/`: planned OCR integration.
+  - `ocr/`: planned integration with the standalone OCR service.
   - `extraction/`: planned structured-field extraction.
   - `validation/`: planned validation and uncertainty handling.
+- `docker/ocr/`: containerized FastAPI service that runs Tesseract and exposes
+  health and image OCR endpoints.
+- `docker-compose.yml`: local configuration for the OCR service on port 8001.
 - `data/raw/`: placeholder for source reports.
 - `data/processed/`: placeholder for generated intermediate data.
 - `data/exports/`: placeholder for exported records.
 - `tests/`: placeholder for automated tests.
 - `docs/`: placeholder for project documentation.
 
-The directories currently contain only package markers or `.gitkeep`
-placeholders. No document processing or application functionality is present.
+The application package and data/test/docs directories currently contain only
+package markers or `.gitkeep` placeholders. The OCR service is implemented and
+verified independently; the main application does not yet call it.
 
 ## Development status
 
-**Current status: project scaffold initialized.** The package structure,
-dependency list, and repository documentation are in place. OCR, preprocessing,
-field extraction, validation, review workflows, user interfaces, and exports
-remain planned work.
+**Current status: project scaffold and standalone containerized OCR service.**
+The Docker service provides `GET /health` and `POST /ocr`, uses Tesseract with
+English language data, and returns recognized text with word-level bounding
+boxes and confidence values. It has been verified using Docker Compose and a
+temporary test image.
+
+The main application's document ingestion, preprocessing, OCR-service
+integration, field extraction, validation, review workflows, user interfaces,
+and exports remain planned work.

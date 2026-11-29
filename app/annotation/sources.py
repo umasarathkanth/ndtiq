@@ -80,18 +80,7 @@ class RawSourceRepository:
         except OSError as exc:
             raise SourceDocumentError("The selected source report could not be read.") from exc
 
-        digest = hashlib.sha256(content).hexdigest()
-        document_id = document_id_for_digest(digest)
-        if suffix == ".pdf":
-            pages = self._load_pdf_pages(content)
-        else:
-            pages = (self._load_image_page(content, suffix),)
-        return LoadedSource(
-            filename=filename,
-            document_id=document_id,
-            sha256=digest,
-            pages=pages,
-        )
+        return load_source_bytes(filename, content)
 
     @staticmethod
     def _load_image_page(content: bytes, suffix: str) -> SourcePage:
@@ -152,9 +141,61 @@ class RawSourceRepository:
                     )
         except SourceDocumentError:
             raise
-        except (fitz.FileDataError, RuntimeError) as exc:
+        except (fitz.FileDataError, OSError, RuntimeError, ValueError) as exc:
             raise SourceDocumentError("The selected PDF is invalid or unreadable.") from exc
         return tuple(pages)
+
+
+def load_source_bytes(filename: str, content: bytes) -> LoadedSource:
+    if (
+        not isinstance(filename, str)
+        or not filename
+        or Path(filename).name != filename
+    ):
+        raise SourceDocumentError("Provide a filename without directory components.")
+    if not isinstance(content, bytes) or not content:
+        raise SourceDocumentError("The source document is empty or invalid.")
+
+    suffix = Path(filename).suffix.lower()
+    if suffix not in SUPPORTED_SUFFIXES:
+        raise SourceDocumentError("Only PDF, JPG, and PNG reports are supported.")
+
+    if content.startswith(b"%PDF-"):
+        detected_suffix = ".pdf"
+    elif content.startswith(b"\xff\xd8\xff"):
+        detected_suffix = ".jpg"
+    elif content.startswith(b"\x89PNG\r\n\x1a\n"):
+        detected_suffix = ".png"
+    else:
+        raise SourceDocumentError(
+            "File content is not a supported PDF, JPG, or PNG document."
+        )
+
+    if not (
+        (suffix == ".jpeg" and detected_suffix == ".jpg")
+        or suffix == detected_suffix
+    ):
+        raise SourceDocumentError(
+            "The filename extension does not match the document content."
+        )
+
+    digest = hashlib.sha256(content).hexdigest()
+    document_id = document_id_for_digest(digest)
+    if detected_suffix == ".pdf":
+        pages = RawSourceRepository._load_pdf_pages(content)
+    else:
+        pages = (
+            RawSourceRepository._load_image_page(
+                content,
+                ".jpg" if detected_suffix == ".jpg" else ".png",
+            ),
+        )
+    return LoadedSource(
+        filename=filename,
+        document_id=document_id,
+        sha256=digest,
+        pages=pages,
+    )
 
 
 def document_id_for_digest(digest: str) -> str:

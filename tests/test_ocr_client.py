@@ -11,9 +11,11 @@ from app.ocr.client import (
     OCRServiceConnectionError,
     OCRServiceHTTPError,
     OCRServiceTimeoutError,
+    TimedOCRResult,
     OCRWord,
     BoundingBox,
     recognize_image,
+    recognize_image_with_timings,
 )
 
 OCR_RESPONSE = {
@@ -61,6 +63,7 @@ class OCRClientTests(unittest.TestCase):
             "http://ocr.example.test/api/ocr",
             files={"file": ("processed.png", PROCESSED_PNG, "image/png")},
             timeout=30.0,
+            trust_env=False,
         )
         self.assertEqual(
             result,
@@ -81,6 +84,25 @@ class OCRClientTests(unittest.TestCase):
                 word_count=2,
             ),
         )
+
+    def test_timed_recognition_measures_preprocessing_and_ocr_separately(self) -> None:
+        response = httpx.Response(
+            200,
+            json=OCR_RESPONSE,
+            request=httpx.Request("POST", f"{DEFAULT_OCR_SERVICE_URL}/ocr"),
+        )
+        times = iter([0, 2_000_000, 3_000_000, 7_000_000])
+        with patch("app.ocr.client.perf_counter_ns", side_effect=lambda: next(times)):
+            with patch("app.ocr.client.preprocess_image", return_value=PROCESSED_PNG) as preprocess:
+                with patch("app.ocr.client.httpx.post", return_value=response) as post:
+                    result = recognize_image_with_timings(SOURCE_IMAGE)
+
+        preprocess.assert_called_once_with(SOURCE_IMAGE)
+        post.assert_called_once()
+        self.assertIsInstance(result, TimedOCRResult)
+        self.assertEqual(result.preprocessing_duration_ms, 2)
+        self.assertEqual(result.ocr_duration_ms, 4)
+        self.assertEqual(result.result.text, "NDT REPORT")
 
     def test_uses_default_service_url_when_environment_value_is_empty(self) -> None:
         response = httpx.Response(

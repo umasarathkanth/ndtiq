@@ -17,8 +17,7 @@ values for human review.
 - Export corrected records as JSON and CSV.
 
 Most objectives remain planned. A standalone containerized OCR endpoint has
-since been implemented, but it is not yet integrated with the main application
-or report-processing workflow.
+since been implemented and is now used by a local document-processing service.
 
 ## Fields to extract
 
@@ -41,10 +40,15 @@ The isolated OCR service has its own dependencies in
 
 - `app/`: Python application package and feature modules.
   - `preprocessing/`: standalone OpenCV image preprocessing component; not yet
-    integrated into the document workflow.
-  - `ocr/`: HTTP client adapter that preprocesses image bytes and calls the
-    standalone OCR service; not yet wired into an application endpoint.
-  - `extraction/`: planned structured-field extraction.
+    called separately by the pipeline; the OCR client performs preprocessing
+    once before each service request.
+  - `ocr/`: HTTP client adapter that preprocesses page images and calls only
+    the local OCR service from the document-processing workflow.
+  - `pipeline/`: content-validated PDF/JPG/PNG processing, page OCR, initial
+    UT field candidates, Pydantic record validation, and exclusive extraction
+    storage.
+  - `extraction/`: reserved for future extraction modules outside the current
+    UT candidate extractor.
   - `annotation/`: local Streamlit workflow for independent ground-truth
     annotation of original reports.
   - `review/`: local Streamlit workflow for human review of extraction
@@ -66,24 +70,29 @@ The isolated OCR service has its own dependencies in
 - `review_app.py`: entry point for the local human-review interface.
 - `evaluation_app.py`: entry point for the evaluation interface.
 - `tests/`: unit tests for preprocessing, the OCR client, data contracts, and
-  the blinded annotation, human-review, and evaluation workflows.
+  the blinded annotation, human-review, evaluation, and document-processing
+  workflows.
 - `docs/`: placeholder for project documentation.
 
-The preprocessing package contains a standalone image processor, and the OCR
-client calls it before sending PNG data to the standalone OCR service. The
-client and service are not yet wired into the main document workflow.
+The preprocessing package contains the OpenCV image processor. The pipeline
+renders each PDF page in memory and passes each page image to the OCR client,
+which preprocesses it once before sending it to the local OCR service.
 
 ## Development status
 
 **Current status: project scaffold, preprocessing component, OCR client,
-containerized OCR service, versioned Pydantic data contracts, a local blinded
-ground-truth annotation workflow, and a local append-only human-review
-workflow, and a local evaluation workflow.** The `report_002` extraction
-artifact validates against the extraction contract.
+containerized OCR service, versioned Pydantic data contracts, local blinded
+ground-truth annotation and append-only human-review workflows, a local
+evaluation workflow, and a core document-processing pipeline.** The
+`report_002` extraction artifact validates against the extraction contract.
 
-The OCR client accepts image bytes, preprocesses them, sends the resulting PNG
-to the Docker service, and returns typed text, word confidence, and
-bounding-box data. It is not yet called by a main application endpoint.
+The OCR client accepts page image bytes, preprocesses them once, sends the
+resulting PNG to the Docker service, and returns typed text, word confidence,
+and bounding-box data. The processing service loads PDF/JPG/PNG content
+without writing intermediate page images, rejects content/extension mismatches,
+and sends every page to the existing client. The OCR endpoint is restricted to
+local loopback HTTP by the pipeline; HTTP proxy environment settings are not
+used for those requests.
 
 The Docker service provides `GET /health` and `POST /ocr`, uses Tesseract with
 English language data, and returns recognized text with word-level bounding
@@ -141,6 +150,28 @@ count. Human active-review time is calculated separately from review events
 and is unavailable if no review record exists or any event duration is missing.
 Unreconstructed tables are tracked but excluded from field metrics.
 
+The processing service creates content-addressed document IDs and unique
+extraction record IDs. It preserves page OCR text, word confidence, boxes, and
+word order, then proposes UT field candidates only where an OCR label and value
+have a plausible same-line or next-line spatial relationship. Candidates
+retain their original OCR text, have null extraction confidence, and are not
+verified; missing, low-confidence, repeated, or layout-dependent matches are
+flagged for human review. Validated records are written exclusively under
+`data/extracted/{document_id}/{extraction_record_id}.json`. Automated
+preprocessing duration includes source decoding/rendering and OpenCV
+preprocessing, while OCR duration measures the local service request separately.
+Total processing time runs through contract validation and excludes the final
+storage write. Large same-line gaps are treated as layout uncertainty so text
+from an adjacent column is not appended as a field value. No annotation,
+review, or evaluation record is created by processing. The pipeline API is
+available as `DocumentProcessingService` in `app/pipeline`; a unified user
+interface is not part of this step.
+
+For an actual local Docker OCR smoke test using only a synthetic page, see
+[`docs/pipeline-smoke-test.md`](docs/pipeline-smoke-test.md). Automated tests
+mock the OCR client; the Docker integration has not been run as part of the
+unit test suite.
+
 Run the local evaluation interface from the project root with:
 
 ```powershell
@@ -159,5 +190,5 @@ Run the local annotation interface from the project root with:
 python -m streamlit run streamlit_app.py
 ```
 
-Document ingestion/orchestration, field extraction, and exports remain planned
-work.
+Unified UI integration and exports remain planned work. UT field extraction in
+this step is conservative and requires human verification.

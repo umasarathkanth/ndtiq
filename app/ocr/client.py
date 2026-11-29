@@ -1,6 +1,7 @@
 import math
 import os
 from dataclasses import dataclass
+from time import perf_counter_ns
 
 import httpx
 
@@ -55,6 +56,13 @@ class OCRResult:
     text: str
     words: tuple[OCRWord, ...]
     word_count: int
+
+
+@dataclass(frozen=True)
+class TimedOCRResult:
+    result: OCRResult
+    preprocessing_duration_ms: int
+    ocr_duration_ms: int
 
 
 def _require_integer(value: object, field_name: str) -> int:
@@ -124,9 +132,7 @@ def _parse_ocr_response(payload: object) -> OCRResult:
     return OCRResult(text=text, words=tuple(words), word_count=word_count)
 
 
-def recognize_image(image_bytes: bytes) -> OCRResult:
-    """Preprocess image bytes and return the OCR service's structured result."""
-    processed_image = preprocess_image(image_bytes)
+def _recognize_processed_image(processed_image: bytes) -> OCRResult:
     service_url = os.getenv(OCR_SERVICE_URL_ENV) or DEFAULT_OCR_SERVICE_URL
     endpoint = f"{service_url.rstrip('/')}/ocr"
 
@@ -135,6 +141,7 @@ def recognize_image(image_bytes: bytes) -> OCRResult:
             endpoint,
             files={"file": ("processed.png", processed_image, "image/png")},
             timeout=_REQUEST_TIMEOUT_SECONDS,
+            trust_env=False,
         )
     except httpx.TimeoutException as exc:
         raise OCRServiceTimeoutError("OCR service request timed out.") from exc
@@ -152,3 +159,30 @@ def recognize_image(image_bytes: bytes) -> OCRResult:
         raise OCRResponseError("OCR service returned invalid JSON.") from exc
 
     return _parse_ocr_response(payload)
+
+
+def recognize_image_with_timings(image_bytes: bytes) -> TimedOCRResult:
+    """Preprocess once, call OCR, and report measured phase durations."""
+    preprocessing_started = perf_counter_ns()
+    processed_image = preprocess_image(image_bytes)
+    preprocessing_duration_ms = max(
+        0,
+        round((perf_counter_ns() - preprocessing_started) / 1_000_000),
+    )
+
+    ocr_started = perf_counter_ns()
+    result = _recognize_processed_image(processed_image)
+    ocr_duration_ms = max(
+        0,
+        round((perf_counter_ns() - ocr_started) / 1_000_000),
+    )
+    return TimedOCRResult(
+        result=result,
+        preprocessing_duration_ms=preprocessing_duration_ms,
+        ocr_duration_ms=ocr_duration_ms,
+    )
+
+
+def recognize_image(image_bytes: bytes) -> OCRResult:
+    """Preprocess image bytes and return the OCR service's structured result."""
+    return recognize_image_with_timings(image_bytes).result

@@ -1,0 +1,160 @@
+import os
+import unittest
+from unittest.mock import patch
+
+import httpx
+
+from app.ocr.client import (
+    DEFAULT_OCR_SERVICE_URL,
+    OCRResponseError,
+    OCRResult,
+    OCRServiceConnectionError,
+    OCRServiceHTTPError,
+    OCRServiceTimeoutError,
+    OCRWord,
+    BoundingBox,
+    recognize_image,
+)
+
+OCR_RESPONSE = {
+    "text": "NDT REPORT",
+    "words": [
+        {
+            "text": "NDT",
+            "confidence": 93.5,
+            "bounding_box": {"x": 8, "y": 10, "width": 42, "height": 12},
+        },
+        {
+            "text": "REPORT",
+            "confidence": None,
+            "bounding_box": {"x": 55, "y": 10, "width": 58, "height": 12},
+        },
+    ],
+    "word_count": 2,
+}
+SOURCE_IMAGE = b"encoded source image"
+PROCESSED_PNG = b"processed PNG"
+
+
+class OCRClientTests(unittest.TestCase):
+    def test_preprocesses_before_request_and_returns_structured_response(self) -> None:
+        calls = []
+        request = httpx.Request("POST", "http://ocr.example.test/api/ocr")
+        response = httpx.Response(200, json=OCR_RESPONSE, request=request)
+
+        def fake_preprocess(image_bytes: bytes) -> bytes:
+            calls.append(("preprocess", image_bytes))
+            return PROCESSED_PNG
+
+        def fake_post(url: str, **kwargs: object) -> httpx.Response:
+            calls.append(("http", url, kwargs))
+            return response
+
+        with patch.dict(os.environ, {"NDTIQ_OCR_SERVICE_URL": "http://ocr.example.test/api/"}):
+            with patch("app.ocr.client.preprocess_image", side_effect=fake_preprocess):
+                with patch("app.ocr.client.httpx.post", side_effect=fake_post) as post:
+                    result = recognize_image(SOURCE_IMAGE)
+
+        self.assertEqual([call[0] for call in calls], ["preprocess", "http"])
+        self.assertEqual(calls[0], ("preprocess", SOURCE_IMAGE))
+        post.assert_called_once_with(
+            "http://ocr.example.test/api/ocr",
+            files={"file": ("processed.png", PROCESSED_PNG, "image/png")},
+            timeout=30.0,
+        )
+        self.assertEqual(
+            result,
+            OCRResult(
+                text="NDT REPORT",
+                words=(
+                    OCRWord(
+                        text="NDT",
+                        confidence=93.5,
+                        bounding_box=BoundingBox(x=8, y=10, width=42, height=12),
+                    ),
+                    OCRWord(
+                        text="REPORT",
+                        confidence=None,
+                        bounding_box=BoundingBox(x=55, y=10, width=58, height=12),
+                    ),
+                ),
+                word_count=2,
+            ),
+        )
+
+    def test_uses_default_service_url_when_environment_value_is_empty(self) -> None:
+        response = httpx.Response(
+            200,
+            json=OCR_RESPONSE,
+            request=httpx.Request("POST", f"{DEFAULT_OCR_SERVICE_URL}/ocr"),
+        )
+        with patch.dict(os.environ, {"NDTIQ_OCR_SERVICE_URL": ""}):
+            with patch("app.ocr.client.preprocess_image", return_value=PROCESSED_PNG):
+                with patch("app.ocr.client.httpx.post", return_value=response) as post:
+                    recognize_image(SOURCE_IMAGE)
+
+        self.assertEqual(post.call_args.args[0], f"{DEFAULT_OCR_SERVICE_URL}/ocr")
+
+    def test_raises_connection_error(self) -> None:
+        request = httpx.Request("POST", f"{DEFAULT_OCR_SERVICE_URL}/ocr")
+        with patch("app.ocr.client.preprocess_image", return_value=PROCESSED_PNG):
+            with patch(
+                "app.ocr.client.httpx.post",
+                side_effect=httpx.ConnectError("connection refused", request=request),
+            ):
+                with self.assertRaises(OCRServiceConnectionError):
+                    recognize_image(SOURCE_IMAGE)
+
+    def test_raises_timeout_error(self) -> None:
+        with patch("app.ocr.client.preprocess_image", return_value=PROCESSED_PNG):
+            with patch(
+                "app.ocr.client.httpx.post",
+                side_effect=httpx.ReadTimeout("request timed out"),
+            ):
+                with self.assertRaises(OCRServiceTimeoutError):
+                    recognize_image(SOURCE_IMAGE)
+
+    def test_raises_http_error_without_exposing_response_body(self) -> None:
+        response = httpx.Response(
+            503,
+            json={"detail": "internal service detail"},
+            request=httpx.Request("POST", f"{DEFAULT_OCR_SERVICE_URL}/ocr"),
+        )
+        with patch("app.ocr.client.preprocess_image", return_value=PROCESSED_PNG):
+            with patch("app.ocr.client.httpx.post", return_value=response):
+                with self.assertRaises(OCRServiceHTTPError) as raised:
+                    recognize_image(SOURCE_IMAGE)
+
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertNotIn("internal service detail", str(raised.exception))
+
+    def test_rejects_invalid_json_response(self) -> None:
+        response = httpx.Response(
+            200,
+            content=b"not JSON",
+            request=httpx.Request("POST", f"{DEFAULT_OCR_SERVICE_URL}/ocr"),
+        )
+        with patch("app.ocr.client.preprocess_image", return_value=PROCESSED_PNG):
+            with patch("app.ocr.client.httpx.post", return_value=response):
+                with self.assertRaisesRegex(OCRResponseError, "invalid JSON"):
+                    recognize_image(SOURCE_IMAGE)
+
+    def test_rejects_unexpected_response_structure(self) -> None:
+        unexpected_response = {
+            "text": "NDT",
+            "words": [],
+            "word_count": 1,
+        }
+        response = httpx.Response(
+            200,
+            json=unexpected_response,
+            request=httpx.Request("POST", f"{DEFAULT_OCR_SERVICE_URL}/ocr"),
+        )
+        with patch("app.ocr.client.preprocess_image", return_value=PROCESSED_PNG):
+            with patch("app.ocr.client.httpx.post", return_value=response):
+                with self.assertRaisesRegex(OCRResponseError, "word_count"):
+                    recognize_image(SOURCE_IMAGE)
+
+
+if __name__ == "__main__":
+    unittest.main()

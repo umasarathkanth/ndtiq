@@ -32,7 +32,8 @@ or report-processing workflow.
 ## Planned technology stack
 
 Python, FastAPI, Streamlit, OpenCV, Tesseract OCR, PyMuPDF, Pydantic, and
-Pandas. The main application's dependencies are listed in `requirements.txt`.
+Pandas, and HTTPX for the OCR service client. The main application's
+dependencies are listed in `requirements.txt`.
 The isolated OCR service has its own dependencies in
 `docker/ocr/requirements.txt` and runs Tesseract inside Docker.
 
@@ -41,7 +42,8 @@ The isolated OCR service has its own dependencies in
 - `app/`: Python application package and feature modules.
   - `preprocessing/`: standalone OpenCV image preprocessing component; not yet
     integrated into the document workflow.
-  - `ocr/`: planned integration with the standalone OCR service.
+  - `ocr/`: HTTP client adapter that preprocesses image bytes and calls the
+    standalone OCR service; not yet wired into an application endpoint.
   - `extraction/`: planned structured-field extraction.
   - `validation/`: planned validation and uncertainty handling.
 - `docker/ocr/`: containerized FastAPI service that runs Tesseract and exposes
@@ -53,24 +55,23 @@ The isolated OCR service has its own dependencies in
 - `tests/`: unit tests for the standalone preprocessing component.
 - `docs/`: placeholder for project documentation.
 
-The preprocessing package contains a standalone image processor, and the tests
-include its unit tests. The OCR service is implemented and verified
-independently; neither component is integrated into the main document
-workflow.
+The preprocessing package contains a standalone image processor, and the OCR
+client calls it before sending PNG data to the standalone OCR service. The
+client and service are not yet wired into the main document workflow.
 
 ## Development status
 
-**Current status: project scaffold, standalone preprocessing component, and
-containerized OCR service.** The OpenCV image processor accepts encoded image
-bytes and returns a preprocessed PNG; its unit tests verify decoding,
-binarization, and preservation of the input bytes. It is not yet integrated
-into the main application or OCR service.
+**Current status: project scaffold, preprocessing component, OCR client, and
+containerized OCR service.** The OCR client accepts image bytes, preprocesses
+them, sends the resulting PNG to the Docker service, and returns typed text,
+word confidence, and bounding-box data. It is not yet called by a main
+application endpoint.
 
 The Docker service provides `GET /health` and `POST /ocr`, uses Tesseract with
 English language data, and returns recognized text with word-level bounding
 boxes and confidence values. It has been verified using Docker Compose and a
 temporary test image.
 
-The main application's document ingestion, preprocessing/OCR integration,
-field extraction, validation, review workflows, user interfaces, and exports
-remain planned work.
+The main application's document ingestion and orchestration, field extraction,
+validation, review workflows, user interfaces, and exports remain planned
+work.

@@ -29,6 +29,7 @@ from app.pipeline.storage import (
     ExtractionStorageError,
     ExtractionStore,
 )
+from app.preprocessing.image_processor import ImageTransform
 from app.validation.extraction import ExtractionRecord
 from app.annotation.sources import SourceDocumentError
 
@@ -294,6 +295,84 @@ class DocumentProcessingTests(unittest.TestCase):
                 for field in material_fields
             )
         )
+
+    def test_field_validation_is_separate_from_preserved_ocr_value(self) -> None:
+        result = ocr_result(
+            [
+                ("Inspection", 10, 10, 91.0),
+                ("Date:", 78, 10, 92.0),
+                ("31.02.2025", 125, 10, 93.0),
+            ],
+            "Inspection Date: 31.02.2025",
+        )
+
+        record = self.service(lambda _page: self.timed(result)).process_bytes(
+            "invalid-date.png",
+            image_bytes(),
+        )
+        field = next(
+            field
+            for section in record.sections
+            for field in section.fields
+            if field.normalized_label == "inspection_date"
+        )
+
+        self.assertEqual(field.raw_value_ocr, "31.02.2025")
+        self.assertEqual(field.extracted_value, "31.02.2025")
+        self.assertEqual(field.field_validation.status, "warning")
+        self.assertTrue(any("calendar date" in item for item in field.field_validation.messages))
+        self.assertTrue(
+            any("field validation requires review" in flag.flag for flag in record.review_flags)
+        )
+
+    def test_preprocessing_transform_is_stored_separately_from_ocr_evidence(self) -> None:
+        transform = ImageTransform(
+            source_width_px=300,
+            source_height_px=200,
+            processed_width_px=300,
+            processed_height_px=200,
+            exif_orientation=1,
+            deskew_correction_degrees=2.5,
+            deskew_status="deskewed",
+            source_to_processed=(1, 0, 0, 0, 1, 0),
+        )
+        timed = TimedOCRResult(
+            result=standard_page_result(),
+            preprocessing_duration_ms=2,
+            ocr_duration_ms=3,
+            preprocessing_transform=transform,
+        )
+
+        record = self.service(lambda _page: timed).process_bytes(
+            "deskewed.png",
+            image_bytes(),
+        )
+
+        stored = record.ocr_snapshot.preprocessing_transforms[0]
+        self.assertEqual(stored.page_number, 1)
+        self.assertEqual(stored.deskew_correction_degrees, 2.5)
+        self.assertEqual(stored.deskew_status, "deskewed")
+        self.assertEqual(stored.source_to_processed_affine, (1, 0, 0, 0, 1, 0))
+
+    def test_configured_ocr_threshold_is_validated_and_persisted(self) -> None:
+        with patch.dict(os.environ, {"NDTIQ_OCR_CONFIDENCE_THRESHOLD": "91"}):
+            record = self.service(
+                lambda _page: self.timed(standard_page_result())
+            ).process_bytes("threshold.png", image_bytes())
+
+        self.assertEqual(record.confidence_policy.threshold, 91)
+        self.assertTrue(
+            all(
+                field.confidence_flag.value == "low"
+                for field in record.sections[0].fields
+            )
+        )
+
+        with patch.dict(os.environ, {"NDTIQ_OCR_CONFIDENCE_THRESHOLD": "invalid"}):
+            with self.assertRaisesRegex(DocumentProcessingError, "must be an integer"):
+                self.service(
+                    lambda _page: self.timed(standard_page_result())
+                ).process_bytes("bad-threshold.png", image_bytes())
 
     def test_next_line_value_uses_layout_and_is_marked_for_review(self) -> None:
         result = ocr_result(

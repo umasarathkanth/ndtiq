@@ -16,7 +16,7 @@ from app.validation.types import (
     NonNegativeInt,
 )
 
-EvaluationSchemaVersion = Literal["1.0.0", "1.1.0"]
+EvaluationSchemaVersion = Literal["1.0.0", "1.1.0", "1.2.0"]
 
 
 class FieldAlignment(ContractModel):
@@ -79,6 +79,7 @@ class EvaluationMetrics(ContractModel):
     field_specific_normalized_accuracy: FiniteFloat | None = Field(
         default=None, ge=0, le=1
     )
+    missing_field_rate: FiniteFloat | None = Field(default=None, ge=0, le=1)
     missed_ground_truth_fields: NonNegativeInt
     unmatched_predictions: NonNegativeInt
     wrong_field_flag_rate: FiniteFloat | None = Field(default=None, ge=0, le=1)
@@ -87,6 +88,7 @@ class EvaluationMetrics(ContractModel):
     @field_validator(
         "exact_string_accuracy",
         "field_specific_normalized_accuracy",
+        "missing_field_rate",
         "wrong_field_flag_rate",
         "false_positive_flag_rate",
         mode="before",
@@ -124,6 +126,7 @@ class EvaluationRecord(ContractRecord):
         supported_metrics = {
             "exact_string_accuracy",
             "field_specific_normalized_accuracy",
+            "missing_field_rate",
             "wrong_field_flag_rate",
             "false_positive_flag_rate",
             "processing_time_per_page_ms",
@@ -161,6 +164,13 @@ class EvaluationRecord(ContractRecord):
         if self.status == "complete":
             if self.ground_truth_record_id is None or self.metrics is None:
                 raise ValueError("complete evaluations require ground truth and metrics")
+            if (
+                self.schema_version != "1.2.0"
+                and self.metrics.missing_field_rate is not None
+            ):
+                raise ValueError(
+                    "missing_field_rate requires evaluation schema version 1.2.0"
+                )
             if not self.field_alignments:
                 raise ValueError("complete evaluations require field alignments")
             eligible_fields = sum(
@@ -181,10 +191,21 @@ class EvaluationRecord(ContractRecord):
                 raise ValueError("missed field count does not match alignments")
             if self.metrics.unmatched_predictions != unmatched_predictions:
                 raise ValueError("unmatched prediction count does not match alignments")
+            if self.schema_version == "1.2.0":
+                expected_missing_rate = (
+                    missed_fields / eligible_fields if eligible_fields else None
+                )
+                if self.metrics.missing_field_rate != expected_missing_rate:
+                    raise ValueError("missing_field_rate does not match alignments")
             measured_values = {
                 "exact_string_accuracy": self.metrics.exact_string_accuracy,
                 "field_specific_normalized_accuracy": (
                     self.metrics.field_specific_normalized_accuracy
+                ),
+                **(
+                    {"missing_field_rate": self.metrics.missing_field_rate}
+                    if self.schema_version == "1.2.0"
+                    else {}
                 ),
                 "wrong_field_flag_rate": self.metrics.wrong_field_flag_rate,
                 "false_positive_flag_rate": self.metrics.false_positive_flag_rate,

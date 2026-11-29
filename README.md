@@ -16,9 +16,9 @@ values for human review.
 - Identify uncertain values and support human review and correction.
 - Export corrected records as JSON and CSV.
 
-The local workflow now supports document processing, independent annotation,
-human review, and evaluation. Extraction remains conservative and focused on
-UT inspection reports; JSON and CSV export are planned.
+The local workflow supports document processing, independent annotation,
+human review, evaluation, and JSON/CSV downloads. Extraction remains
+conservative and focused on UT inspection reports.
 
 ## Fields to extract
 
@@ -50,8 +50,8 @@ The isolated OCR service has its own dependencies in
     storage.
   - `uploads.py`: bounded upload validation, content-ID source persistence,
     duplicate detection, and the handoff to the processing service.
-  - `processing_ui.py`: upload and extraction-result presentation, separated
-    from the processing service.
+  - `processing_ui.py`: source preview, local processing, inline review, and
+    final reviewed-result downloads, separated from the processing service.
   - `streamlit_app.py`: unified local workflow navigation and page routing.
   - `extraction/`: reserved for future extraction modules outside the current
     UT candidate extractor.
@@ -142,9 +142,10 @@ fields remain separate alignments. Component name, material, and NDT method
 use only Unicode compatibility normalization, surrounding-whitespace removal,
 whitespace collapse, and case folding; other fields use exact identity
 comparison. The evaluation record stores the per-field normalization method.
-Evaluation records use schema version `1.1.0` to persist normalization
-provenance and reasons for null metrics; existing extraction, ground-truth, and
-review records remain on schema version `1.0.0`.
+Evaluation records use schema version `1.2.0` to persist normalization
+provenance, reasons for null metrics, and missing-field rate. Earlier evaluation
+schema versions remain readable; extraction, ground-truth, and review records
+remain on schema version `1.0.0`.
 
 Accuracy denominators include every present ground-truth field, including
 misses. Wrong-field flag rate uses incorrect predictions (matched-wrong and
@@ -166,7 +167,10 @@ retain their original OCR text, have null extraction confidence, and are not
 verified; missing, low-confidence, repeated, or layout-dependent matches are
 flagged for human review. Validated records are written exclusively under
 `data/extracted/{document_id}/{extraction_record_id}.json`. Automated
-preprocessing duration includes source decoding/rendering and OpenCV
+preprocessing applies EXIF orientation and conservative small-angle deskew where
+supported; its transform metadata allows OCR boxes to be mapped back to source
+coordinates. UT field checks are advisory and do not replace human review.
+Automated preprocessing duration includes source decoding/rendering and OpenCV
 preprocessing, while OCR duration measures the local service request separately.
 Total processing time runs through contract validation and excludes the final
 storage write. Large same-line gaps are treated as layout uncertainty so text
@@ -184,10 +188,20 @@ immutable extraction revision through the existing pipeline. The page shows
 processing status, document and extraction IDs, page count, duration, and
 candidate sections and fields. Extraction results show
 OCR confidence and review recommendations; candidates are not marked as
-verified. Ground Truth Annotation
+verified. Reviewers can record append-only approve, correct, reject, flag, and
+missed-field transcription actions alongside the original source. Review active
+time is measured separately when the reviewer starts the timer. The processing
+page downloads a final reviewed JSON or field-level CSV in memory; these are
+derived outputs, not new extraction records. Ground Truth Annotation
 continues to load only original source documents and does not display
 predictions. Human Review and Evaluation route to their existing workflows.
 Export provides in-memory downloads of exact stored record revisions.
+
+The Evaluation page also shows the 13 unique user-confirmed UT benchmark
+reports, excluding duplicate `report_008.png`, with extraction, finalized
+ground-truth, and evaluation readiness. Aggregate metrics use the latest
+completed evaluation per document and report sample sizes and field
+denominators; no ground-truth or evaluation records are pre-created.
 
 For an actual local Docker OCR smoke test using only a synthetic page, see
 [`docs/pipeline-smoke-test.md`](docs/pipeline-smoke-test.md). Automated tests
@@ -238,4 +252,6 @@ format. The CSV's `extracted_value` always comes from the immutable extraction
 revision. Human corrections remain in separate review records and are not
 substituted into the extraction CSV.
 
-UT field extraction is conservative and requires human verification.
+UT field extraction is conservative and requires human verification. Its
+advisory checks cover the six target fields and flag issues such as missing or
+implausible values; they do not establish correctness.

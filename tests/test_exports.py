@@ -18,6 +18,8 @@ from app.exports import (
     ExportArtifact,
     ExportRepository,
     build_extraction_csv_download,
+    build_final_reviewed_csv_download,
+    build_final_reviewed_json_download,
     build_json_download,
 )
 from app.review.extractions import ExtractionRepository
@@ -25,7 +27,8 @@ from app.review.storage import ReviewStore
 from app.validation.evaluation import EvaluationRecord
 from app.validation.extraction import ExtractionRecord
 from app.validation.ground_truth import GroundTruthRecord
-from app.validation.review import ReviewRecord
+from app.validation.review import ReviewEvent, ReviewRecord
+from app.validation.types import ReviewAction
 from test_data_contracts import valid_extraction_record, valid_ground_truth_record
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -208,6 +211,165 @@ class ExportWorkflowTests(unittest.TestCase):
                 self.assertIn(artifact.document_id, download.filename)
                 self.assertIn(artifact.record_id, download.filename)
                 self.assertEqual(self.paths[record_type].read_bytes(), before)
+
+    def test_final_json_and_csv_apply_latest_correction_without_mutation(self) -> None:
+        payload = extraction_payload(extracted_value="OCR-001")
+        payload["sections"][0]["fields"][0]["normalized_label"] = "inspection_id"
+        payload["sections"][0]["fields"][0]["label_ocr"] = "Inspection ID"
+        extraction = ExtractionRecord.model_validate(payload)
+        first_event = ReviewEvent(
+            event_id="evt_correction_001",
+            occurred_at=SYNTHETIC_UTC,
+            actor_id="reviewer-1",
+            field_id="test_field_001",
+            action=ReviewAction.CORRECTED,
+            reviewer_value="NDT-001",
+            reason="First correction",
+            active_duration_ms=100,
+            supersedes_event_id=None,
+        )
+        latest_event = ReviewEvent(
+            event_id="evt_correction_002",
+            occurred_at=SYNTHETIC_UTC.replace(minute=5),
+            actor_id="reviewer-2",
+            field_id="test_field_001",
+            action=ReviewAction.CORRECTED,
+            reviewer_value="NDT-002",
+            reason="Confirmed against source",
+            active_duration_ms=200,
+            supersedes_event_id=first_event.event_id,
+        )
+        review = ReviewRecord(
+            schema_version="1.0.0",
+            record_type="review",
+            document_id="test_document",
+            review_record_id="test_review_final",
+            extraction_record_id=extraction.extraction_record_id,
+            created_at=SYNTHETIC_UTC,
+            events=[first_event, latest_event],
+        )
+        extraction_before = extraction.model_dump(mode="json")
+        review_before = review.model_dump(mode="json")
+
+        json_download = build_final_reviewed_json_download(extraction, review)
+        csv_download = build_final_reviewed_csv_download(extraction, review)
+        exported = json.loads(json_download.data.decode("utf-8"))
+        csv_rows = list(
+            csv.DictReader(
+                io.StringIO(csv_download.data.decode("utf-8-sig"), newline="")
+            )
+        )
+
+        inspection_id = next(
+            item for item in exported["target_fields"]
+            if item["field_key"] == "inspection_id"
+        )["candidates"][0]
+        self.assertEqual(inspection_id["raw_value_ocr"], "A-001")
+        self.assertEqual(inspection_id["original_extracted_value"], "OCR-001")
+        self.assertEqual(inspection_id["final_reviewed_value"], "NDT-002")
+        self.assertEqual(inspection_id["review_status"], "corrected")
+        self.assertEqual(inspection_id["review_event_id"], latest_event.event_id)
+        self.assertEqual(len(exported["review_history"]), 2)
+        self.assertEqual(
+            sum(row["target_field_key"] == "inspection_id" for row in csv_rows),
+            1,
+        )
+        csv_inspection = next(
+            row for row in csv_rows if row["target_field_key"] == "inspection_id"
+        )
+        self.assertEqual(csv_inspection["original_extracted_value"], "OCR-001")
+        self.assertEqual(csv_inspection["final_reviewed_value"], "NDT-002")
+        self.assertEqual(len(csv_rows), 6)
+        self.assertEqual(
+            ExtractionRecord.model_validate(extraction_before).model_dump(mode="json"),
+            extraction_before,
+        )
+        self.assertEqual(review.model_dump(mode="json"), review_before)
+        self.assertTrue(json_download.filename.endswith(".json"))
+        self.assertTrue(csv_download.filename.endswith(".csv"))
+        self.assertTrue(csv_download.data.startswith(b"\xef\xbb\xbf"))
+
+    def test_final_result_marks_unreviewed_and_rejected_values_explicitly(self) -> None:
+        payload = extraction_payload(extracted_value="original OCR")
+        payload["sections"][0]["fields"][0]["normalized_label"] = "inspection_id"
+        extraction = ExtractionRecord.model_validate(payload)
+        unreviewed = build_final_reviewed_json_download(extraction, None)
+        unreviewed_field = next(
+            item
+            for item in json.loads(unreviewed.data)["target_fields"]
+            if item["field_key"] == "inspection_id"
+        )["candidates"][0]
+        self.assertEqual(unreviewed_field["final_reviewed_value"], "original OCR")
+        self.assertEqual(unreviewed_field["review_status"], "unreviewed")
+
+        rejected_event = ReviewEvent(
+            event_id="evt_rejected_001",
+            occurred_at=SYNTHETIC_UTC,
+            actor_id="reviewer-1",
+            field_id="test_field_001",
+            action=ReviewAction.REJECTED,
+            reviewer_value=None,
+            reason="Does not match the report",
+            active_duration_ms=50,
+            supersedes_event_id=None,
+        )
+        review = ReviewRecord(
+            schema_version="1.0.0",
+            record_type="review",
+            document_id="test_document",
+            review_record_id="test_review_rejected",
+            extraction_record_id=extraction.extraction_record_id,
+            created_at=SYNTHETIC_UTC,
+            events=[rejected_event],
+        )
+        rejected = build_final_reviewed_json_download(extraction, review)
+        rejected_field = next(
+            item
+            for item in json.loads(rejected.data)["target_fields"]
+            if item["field_key"] == "inspection_id"
+        )["candidates"][0]
+        self.assertEqual(rejected_field["original_extracted_value"], "original OCR")
+        self.assertIsNone(rejected_field["final_reviewed_value"])
+        self.assertEqual(rejected_field["review_status"], "rejected")
+
+    def test_final_export_includes_missed_manual_transcription_and_all_targets(self) -> None:
+        extraction = ExtractionRecord.model_validate(extraction_payload())
+        event = ReviewEvent(
+            event_id="evt_missed_001",
+            occurred_at=SYNTHETIC_UTC,
+            actor_id="reviewer-1",
+            field_id="missed_test_001",
+            action=ReviewAction.MANUALLY_TRANSCRIBED,
+            reviewer_value="27.07.2025",
+            reason=(
+                "Missed extraction field label: Date of Examination; "
+                "source page: 1; source location: upper right"
+            ),
+            active_duration_ms=90,
+            supersedes_event_id=None,
+        )
+        review = ReviewRecord(
+            schema_version="1.0.0",
+            record_type="review",
+            document_id="test_document",
+            review_record_id="test_review_missed",
+            extraction_record_id=extraction.extraction_record_id,
+            created_at=SYNTHETIC_UTC,
+            events=[event],
+        )
+
+        result = json.loads(
+            build_final_reviewed_json_download(extraction, review).data.decode("utf-8")
+        )
+        by_key = {field["field_key"]: field for field in result["target_fields"]}
+        manually_transcribed = by_key["inspection_date"]["candidates"][0]
+
+        self.assertEqual(len(by_key), 6)
+        self.assertEqual(manually_transcribed["label_ocr"], "Date of Examination")
+        self.assertEqual(manually_transcribed["final_reviewed_value"], "27.07.2025")
+        self.assertEqual(manually_transcribed["review_status"], "manually_transcribed")
+        self.assertEqual(manually_transcribed["page_number"], 1)
+        self.assertEqual(manually_transcribed["source_location_note"], "upper right")
 
     def test_json_selects_one_exact_extraction_revision(self) -> None:
         second_path = self._write(

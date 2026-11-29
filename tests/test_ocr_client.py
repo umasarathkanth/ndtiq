@@ -17,6 +17,11 @@ from app.ocr.client import (
     recognize_image,
     recognize_image_with_timings,
 )
+from app.preprocessing.image_processor import (
+    ImagePreprocessingError,
+    ImageTransform,
+    PreprocessedImage,
+)
 
 OCR_RESPONSE = {
     "text": "NDT REPORT",
@@ -38,22 +43,115 @@ SOURCE_IMAGE = b"encoded source image"
 PROCESSED_PNG = b"processed PNG"
 
 
+def identity_preprocessed(image_bytes: bytes = PROCESSED_PNG) -> PreprocessedImage:
+    return PreprocessedImage(
+        image_bytes=image_bytes,
+        transform=ImageTransform(
+            source_width_px=200,
+            source_height_px=100,
+            processed_width_px=200,
+            processed_height_px=100,
+            exif_orientation=1,
+            deskew_correction_degrees=0,
+            deskew_status="not_needed",
+            source_to_processed=(1, 0, 0, 0, 1, 0),
+        ),
+    )
+
+
 class OCRClientTests(unittest.TestCase):
+    def test_corrected_orientation_boxes_map_back_to_source_coordinates(self) -> None:
+        response = httpx.Response(
+            200,
+            json={
+                "text": "UT",
+                "words": [
+                    {
+                        "text": "UT",
+                        "confidence": 90,
+                        "bounding_box": {
+                            "x": 40,
+                            "y": 10,
+                            "width": 10,
+                            "height": 10,
+                        },
+                    }
+                ],
+                "word_count": 1,
+            },
+            request=httpx.Request("POST", f"{DEFAULT_OCR_SERVICE_URL}/ocr"),
+        )
+        preprocessed = PreprocessedImage(
+            image_bytes=PROCESSED_PNG,
+            transform=ImageTransform(
+                source_width_px=120,
+                source_height_px=60,
+                processed_width_px=60,
+                processed_height_px=120,
+                exif_orientation=6,
+                deskew_correction_degrees=0,
+                deskew_status="orientation_only",
+                source_to_processed=(0, -1, 60, 1, 0, 0),
+            ),
+        )
+
+        with patch(
+            "app.ocr.client.preprocess_image_with_metadata",
+            return_value=preprocessed,
+        ):
+            with patch("app.ocr.client.httpx.post", return_value=response):
+                result = recognize_image_with_timings(SOURCE_IMAGE)
+
+        self.assertEqual(
+            result.result.words[0].bounding_box,
+            BoundingBox(x=10, y=10, width=10, height=10),
+        )
+        self.assertEqual(result.preprocessing_transform, preprocessed.transform)
+
+    def test_rejects_ocr_boxes_outside_processed_image(self) -> None:
+        response_payload = dict(OCR_RESPONSE)
+        response_payload["words"] = [
+            {
+                **OCR_RESPONSE["words"][0],
+                "bounding_box": {"x": 195, "y": 10, "width": 10, "height": 12},
+            }
+        ]
+        response_payload["word_count"] = 1
+        response = httpx.Response(
+            200,
+            json=response_payload,
+            request=httpx.Request("POST", f"{DEFAULT_OCR_SERVICE_URL}/ocr"),
+        )
+
+        with patch(
+            "app.ocr.client.preprocess_image_with_metadata",
+            return_value=identity_preprocessed(),
+        ):
+            with patch("app.ocr.client.httpx.post", return_value=response):
+                with self.assertRaisesRegex(
+                    ImagePreprocessingError,
+                    "outside the processed image",
+                ):
+                    recognize_image(SOURCE_IMAGE)
+
     def test_preprocesses_before_request_and_returns_structured_response(self) -> None:
         calls = []
         request = httpx.Request("POST", "http://ocr.example.test/api/ocr")
         response = httpx.Response(200, json=OCR_RESPONSE, request=request)
 
-        def fake_preprocess(image_bytes: bytes) -> bytes:
+        def fake_preprocess(image_bytes: bytes) -> PreprocessedImage:
             calls.append(("preprocess", image_bytes))
-            return PROCESSED_PNG
+            return identity_preprocessed()
 
         def fake_post(url: str, **kwargs: object) -> httpx.Response:
             calls.append(("http", url, kwargs))
             return response
 
         with patch.dict(os.environ, {"NDTIQ_OCR_SERVICE_URL": "http://ocr.example.test/api/"}):
-            with patch("app.ocr.client.preprocess_image", side_effect=fake_preprocess):
+            with patch(
+                "app.ocr.client.preprocess_image_with_metadata",
+                side_effect=fake_preprocess,
+            ):
                 with patch("app.ocr.client.httpx.post", side_effect=fake_post) as post:
                     result = recognize_image(SOURCE_IMAGE)
 
@@ -93,7 +191,10 @@ class OCRClientTests(unittest.TestCase):
         )
         times = iter([0, 2_000_000, 3_000_000, 7_000_000])
         with patch("app.ocr.client.perf_counter_ns", side_effect=lambda: next(times)):
-            with patch("app.ocr.client.preprocess_image", return_value=PROCESSED_PNG) as preprocess:
+            with patch(
+                "app.ocr.client.preprocess_image_with_metadata",
+                return_value=identity_preprocessed(),
+            ) as preprocess:
                 with patch("app.ocr.client.httpx.post", return_value=response) as post:
                     result = recognize_image_with_timings(SOURCE_IMAGE)
 
@@ -111,7 +212,10 @@ class OCRClientTests(unittest.TestCase):
             request=httpx.Request("POST", f"{DEFAULT_OCR_SERVICE_URL}/ocr"),
         )
         with patch.dict(os.environ, {"NDTIQ_OCR_SERVICE_URL": ""}):
-            with patch("app.ocr.client.preprocess_image", return_value=PROCESSED_PNG):
+            with patch(
+                "app.ocr.client.preprocess_image_with_metadata",
+                return_value=identity_preprocessed(),
+            ):
                 with patch("app.ocr.client.httpx.post", return_value=response) as post:
                     recognize_image(SOURCE_IMAGE)
 
@@ -119,7 +223,10 @@ class OCRClientTests(unittest.TestCase):
 
     def test_raises_connection_error(self) -> None:
         request = httpx.Request("POST", f"{DEFAULT_OCR_SERVICE_URL}/ocr")
-        with patch("app.ocr.client.preprocess_image", return_value=PROCESSED_PNG):
+        with patch(
+            "app.ocr.client.preprocess_image_with_metadata",
+            return_value=identity_preprocessed(),
+        ):
             with patch(
                 "app.ocr.client.httpx.post",
                 side_effect=httpx.ConnectError("connection refused", request=request),
@@ -128,7 +235,10 @@ class OCRClientTests(unittest.TestCase):
                     recognize_image(SOURCE_IMAGE)
 
     def test_raises_timeout_error(self) -> None:
-        with patch("app.ocr.client.preprocess_image", return_value=PROCESSED_PNG):
+        with patch(
+            "app.ocr.client.preprocess_image_with_metadata",
+            return_value=identity_preprocessed(),
+        ):
             with patch(
                 "app.ocr.client.httpx.post",
                 side_effect=httpx.ReadTimeout("request timed out"),
@@ -142,7 +252,10 @@ class OCRClientTests(unittest.TestCase):
             json={"detail": "internal service detail"},
             request=httpx.Request("POST", f"{DEFAULT_OCR_SERVICE_URL}/ocr"),
         )
-        with patch("app.ocr.client.preprocess_image", return_value=PROCESSED_PNG):
+        with patch(
+            "app.ocr.client.preprocess_image_with_metadata",
+            return_value=identity_preprocessed(),
+        ):
             with patch("app.ocr.client.httpx.post", return_value=response):
                 with self.assertRaises(OCRServiceHTTPError) as raised:
                     recognize_image(SOURCE_IMAGE)
@@ -156,7 +269,10 @@ class OCRClientTests(unittest.TestCase):
             content=b"not JSON",
             request=httpx.Request("POST", f"{DEFAULT_OCR_SERVICE_URL}/ocr"),
         )
-        with patch("app.ocr.client.preprocess_image", return_value=PROCESSED_PNG):
+        with patch(
+            "app.ocr.client.preprocess_image_with_metadata",
+            return_value=identity_preprocessed(),
+        ):
             with patch("app.ocr.client.httpx.post", return_value=response):
                 with self.assertRaisesRegex(OCRResponseError, "invalid JSON"):
                     recognize_image(SOURCE_IMAGE)
@@ -172,7 +288,10 @@ class OCRClientTests(unittest.TestCase):
             json=unexpected_response,
             request=httpx.Request("POST", f"{DEFAULT_OCR_SERVICE_URL}/ocr"),
         )
-        with patch("app.ocr.client.preprocess_image", return_value=PROCESSED_PNG):
+        with patch(
+            "app.ocr.client.preprocess_image_with_metadata",
+            return_value=identity_preprocessed(),
+        ):
             with patch("app.ocr.client.httpx.post", return_value=response):
                 with self.assertRaisesRegex(OCRResponseError, "word_count"):
                     recognize_image(SOURCE_IMAGE)

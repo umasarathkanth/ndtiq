@@ -403,7 +403,10 @@ class UnifiedStreamlitTests(unittest.TestCase):
             app = AppTest.from_file(str(ROOT / "app" / "streamlit_app.py")).run()
 
         self.assertFalse(app.exception)
-        self.assertEqual(app.file_uploader[0].label, "Inspection report")
+        self.assertEqual(
+            app.file_uploader[0].label,
+            "1. Upload an inspection report",
+        )
         self.assertTrue(app.button[0].disabled)
         save_source.assert_not_called()
 
@@ -423,7 +426,10 @@ class UnifiedStreamlitTests(unittest.TestCase):
                     "Export",
                 ],
             )
-            self.assertEqual(app.header[0].value, "Document Processing")
+            self.assertEqual(
+                app.header[0].value,
+                "Document extraction and review",
+            )
 
             navigation.set_value("Export").run()
             self.assertFalse(app.exception)

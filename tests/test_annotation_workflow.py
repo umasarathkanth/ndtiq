@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -47,6 +48,25 @@ def synthetic_pdf_bytes() -> bytes:
     content = document.tobytes()
     document.close()
     return content
+
+
+@contextmanager
+def annotation_test_app():
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        root = Path(temporary_directory)
+        raw_directory = root / "raw"
+        raw_directory.mkdir()
+        (raw_directory / "inspection.pdf").write_bytes(synthetic_pdf_bytes())
+        repository = RawSourceRepository(raw_directory)
+        storage_directory = root / "ground_truth"
+        store = GroundTruthStore(storage_directory)
+
+        with (
+            patch("app.annotation.ui.RawSourceRepository", return_value=repository),
+            patch("app.annotation.ui.GroundTruthStore", return_value=store),
+        ):
+            app = AppTest.from_file(str(ROOT / "streamlit_app.py")).run()
+            yield app, store, repository, storage_directory
 
 
 class RawSourceRepositoryTests(unittest.TestCase):
@@ -302,36 +322,259 @@ class GroundTruthStorageTests(unittest.TestCase):
 
 
 class AnnotationUILayoutTests(unittest.TestCase):
-    def test_preview_and_form_render_in_panes_without_saving_a_record(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            raw_directory = root / "raw"
-            raw_directory.mkdir()
-            (raw_directory / "inspection.pdf").write_bytes(synthetic_pdf_bytes())
-            repository = RawSourceRepository(raw_directory)
-            storage_directory = root / "ground_truth"
-            store = GroundTruthStore(storage_directory)
+    @staticmethod
+    def _add_field(app: AppTest) -> None:
+        next(
+            button
+            for button in app.button
+            if button.label == "Add another field"
+        ).click().run()
 
-            with (
-                patch("app.annotation.ui.RawSourceRepository", return_value=repository),
-                patch("app.annotation.ui.GroundTruthStore", return_value=store),
-            ):
-                app = AppTest.from_file(str(ROOT / "streamlit_app.py")).run()
-                app.button[0].click().run()
-
+    def test_normal_form_hides_status_and_keeps_source_optional(self) -> None:
+        with annotation_test_app() as (app, _, _, storage_directory):
             self.assertFalse(app.exception)
             self.assertGreaterEqual(len(app.columns), 2)
-            self.assertEqual(app.columns[0].subheader[0].value, "Source document")
-            self.assertEqual(app.columns[1].subheader[0].value, "Transcribe fields")
-            self.assertEqual(app.slider[0].label, "Preview zoom")
-            self.assertEqual(app.slider[0].value, 100)
-            self.assertIn("Label transcription", [item.label for item in app.text_input])
-            self.assertIn("Ground-truth value", [item.label for item in app.text_area])
+            self.assertEqual(app.columns[0].subheader[0].value, "1. Original report")
+            self.assertEqual(
+                app.columns[1].subheader[0].value,
+                "2. Ground-truth fields",
+            )
+            self.assertIn(
+                "Select the preview to open the page at full size.",
+                [item.value for item in app.caption],
+            )
+            self.assertEqual(app.selectbox[0].label, "Original report")
             self.assertEqual(
                 app.selectbox[1].options,
                 ["Page 1 of 2", "Page 2 of 2"],
             )
-            self.assertIn("Current page: 1 of 2", [item.value for item in app.caption])
+            self._add_field(app)
+
+            self.assertNotIn("Value status", [item.label for item in app.selectbox])
+            self.assertNotIn(
+                "Page where this information appears",
+                [item.label for item in app.selectbox],
+            )
+            checkboxes = {item.label: item for item in app.checkbox}
+            self.assertFalse(checkboxes["Value needs special handling?"].value)
+            self.assertFalse(checkboxes["Add source reference (optional)"].value)
+            self.assertFalse(checkboxes["This label appears more than once"].value)
+            self.assertNotIn(
+                "Occurrence (required for repeated labels)",
+                [item.label for item in app.number_input],
+            )
+            self.assertIn(
+                "Ground-truth value (required)",
+                [item.label for item in app.text_area],
+            )
+            self.assertTrue(
+                any(
+                    "These example values are not prefilled ground truth."
+                    in item.value
+                    for item in app.caption
+                )
+            )
+            self.assertNotIn(
+                "Ground-truth field ID",
+                [item.value for item in app.caption],
+            )
+            input_labels = [item.label for item in app.text_input]
+            self.assertNotIn("Optional annotator-defined field key", input_labels)
+            self.assertNotIn("document_id", input_labels)
+            self.assertFalse(storage_directory.exists())
+
+    def test_special_handling_selector_preserves_existing_statuses(self) -> None:
+        with annotation_test_app() as (app, _, _, storage_directory):
+            self._add_field(app)
+            special_handling = next(
+                item
+                for item in app.checkbox
+                if item.label == "Value needs special handling?"
+            )
+            special_handling.set_value(True).run()
+
+            status_selector = next(
+                item for item in app.selectbox if item.label == "Value status"
+            )
+            self.assertEqual(
+                status_selector.options,
+                [
+                    "Present and readable",
+                    "Present but unreadable",
+                    "Not present in the report",
+                    "Not applicable",
+                ],
+            )
+            self.assertFalse(storage_directory.exists())
+
+    def test_normal_value_is_saved_as_present_without_status_selection(self) -> None:
+        with annotation_test_app() as (app, store, repository, storage_directory):
+            self._add_field(app)
+            next(
+                item for item in app.text_input if item.label == "Field label (required)"
+            ).set_value("Date of Examination").run()
+            next(
+                item for item in app.text_area if item.label == "Ground-truth value (required)"
+            ).set_value("27.07.2025").run()
+            self.assertNotIn("Value status", [item.label for item in app.selectbox])
+
+            next(
+                button for button in app.button if button.label == "Finalize and save"
+            ).click().run()
+
+            document_id = repository.load("inspection.pdf").document_id
+            records = store.records_for_document(document_id)
+            self.assertFalse(app.exception)
+            self.assertEqual(len(records), 1)
+            field = records[0].fields[0]
+            self.assertEqual(field.label_transcription, "Date of Examination")
+            self.assertEqual(field.ground_truth_value, "27.07.2025")
+            self.assertEqual(field.value_status, "present")
+            self.assertEqual(field.source_refs, [])
+            self.assertTrue(storage_directory.is_dir())
+
+    def test_missing_and_unreadable_values_can_be_finalized_empty(self) -> None:
+        with annotation_test_app() as (app, store, repository, _):
+            self._add_field(app)
+            next(
+                item for item in app.text_input if item.label == "Field label (required)"
+            ).set_value("Inspection Result").run()
+            next(
+                item
+                for item in app.checkbox
+                if item.label == "Value needs special handling?"
+            ).set_value(True).run()
+            next(
+                item for item in app.selectbox if item.label == "Value status"
+            ).set_value("not_present").run()
+            self.assertNotIn(
+                "Ground-truth value (required)",
+                [item.label for item in app.text_area],
+            )
+
+            self._add_field(app)
+            labels = [
+                item for item in app.text_input if item.label == "Field label (required)"
+            ]
+            labels[1].set_value("Indication").run()
+            special_controls = [
+                item
+                for item in app.checkbox
+                if item.label == "Value needs special handling?"
+            ]
+            special_controls[-1].set_value(True).run()
+            status_selectors = [
+                item for item in app.selectbox if item.label == "Value status"
+            ]
+            status_selectors[-1].set_value("illegible").run()
+
+            next(
+                button for button in app.button if button.label == "Finalize and save"
+            ).click().run()
+
+            document_id = repository.load("inspection.pdf").document_id
+            fields = store.records_for_document(document_id)[0].fields
+            self.assertFalse(app.exception)
+            self.assertEqual(
+                [(field.value_status, field.ground_truth_value) for field in fields],
+                [("not_present", None), ("illegible", None)],
+            )
+
+    def test_empty_present_value_cannot_be_finalized(self) -> None:
+        with annotation_test_app() as (app, _, _, storage_directory):
+            self._add_field(app)
+            next(
+                item for item in app.text_input if item.label == "Field label (required)"
+            ).set_value("Material").run()
+            next(
+                button for button in app.button if button.label == "Finalize and save"
+            ).click().run()
+
+            self.assertFalse(app.exception)
+            self.assertTrue(
+                any(
+                    "A Present field needs a ground-truth value" in item.value
+                    for item in app.error
+                )
+            )
+            self.assertFalse(storage_directory.exists())
+
+    def test_switching_special_status_to_present_requires_a_value(self) -> None:
+        with annotation_test_app() as (app, _, _, storage_directory):
+            self._add_field(app)
+            next(
+                item for item in app.text_input if item.label == "Field label (required)"
+            ).set_value("Inspection Date").run()
+            next(
+                item
+                for item in app.checkbox
+                if item.label == "Value needs special handling?"
+            ).set_value(True).run()
+            selector = next(
+                item for item in app.selectbox if item.label == "Value status"
+            )
+            selector.set_value("not_present").run()
+            selector = next(
+                item for item in app.selectbox if item.label == "Value status"
+            )
+            selector.set_value("present").run()
+
+            value_input = next(
+                item for item in app.text_area if item.label == "Ground-truth value (required)"
+            )
+            self.assertEqual(value_input.value, "")
+            next(
+                button for button in app.button if button.label == "Finalize and save"
+            ).click().run()
+
+            self.assertTrue(
+                any(
+                    "A Present field needs a ground-truth value" in item.value
+                    for item in app.error
+                )
+            )
+            self.assertFalse(storage_directory.exists())
+
+    def test_fields_can_be_added_edited_and_removed_without_saving(self) -> None:
+        with annotation_test_app() as (app, _, _, storage_directory):
+            self._add_field(app)
+            next(
+                item for item in app.text_input if item.label == "Field label (required)"
+            ).set_value("Date of Examination").run()
+            next(
+                item for item in app.text_area if item.label == "Ground-truth value (required)"
+            ).set_value("27.07.2025").run()
+            next(
+                item for item in app.text_area if item.label == "Ground-truth value (required)"
+            ).set_value("28.07.2025").run()
+
+            self._add_field(app)
+            field_labels = [
+                item for item in app.text_input if item.label == "Field label (required)"
+            ]
+            self.assertEqual(len(field_labels), 2)
+            field_labels[1].set_value("Inspection Result").run()
+
+            remove_buttons = [
+                button for button in app.button if button.label == "Remove field"
+            ]
+            self.assertEqual(len(remove_buttons), 2)
+            remove_buttons[-1].click().run()
+
+            remaining_labels = [
+                item
+                for item in app.text_input
+                if item.label == "Field label (required)"
+            ]
+            remaining_values = [
+                item
+                for item in app.text_area
+                if item.label == "Ground-truth value (required)"
+            ]
+            self.assertFalse(app.exception)
+            self.assertEqual(len(remaining_labels), 1)
+            self.assertEqual(remaining_labels[0].value, "Date of Examination")
+            self.assertEqual(remaining_values[0].value, "28.07.2025")
             self.assertFalse(storage_directory.exists())
 
 

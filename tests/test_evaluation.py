@@ -10,7 +10,13 @@ from unittest.mock import patch
 from pydantic import ValidationError
 from streamlit.testing.v1 import AppTest
 
+from app.annotation.sources import document_id_for_digest
 from app.annotation.storage import GroundTruthStore
+from app.evaluation.benchmark import (
+    CANONICAL_UT_REPORTS,
+    aggregate_completed_evaluations,
+    build_dataset_checklist,
+)
 from app.evaluation.engine import (
     AlignmentResolutionError,
     EvaluationEngine,
@@ -162,9 +168,10 @@ class EvaluationEngineTests(unittest.TestCase):
         record = self.engine.build_record(extraction, ground_truth)
 
         self.assertEqual(record.status, "complete")
-        self.assertEqual(record.schema_version, "1.1.0")
+        self.assertEqual(record.schema_version, "1.2.0")
         self.assertEqual(record.metrics.exact_string_accuracy, 1.0)
         self.assertEqual(record.metrics.field_specific_normalized_accuracy, 1.0)
+        self.assertEqual(record.metrics.missing_field_rate, 0.0)
         self.assertEqual(record.processing_time_per_page_ms, 600.0)
         self.assertEqual(record.field_alignments[0].alignment_status, "matched")
 
@@ -250,7 +257,218 @@ class EvaluationEngineTests(unittest.TestCase):
         self.assertEqual(record.metrics.missed_ground_truth_fields, 1)
         self.assertEqual(record.metrics.exact_string_accuracy, 0.0)
         self.assertEqual(record.metrics.field_specific_normalized_accuracy, 0.0)
+        self.assertEqual(record.metrics.missing_field_rate, 1.0)
         self.assertIsNone(record.metrics.wrong_field_flag_rate)
+
+    def test_missing_field_rate_uses_present_ground_truth_denominator(self) -> None:
+        extraction = make_extraction(
+            [
+                {
+                    "field_id": "report_id_prediction",
+                    "label": "Report No",
+                    "normalized_label": "report_number",
+                    "value": "A-001",
+                }
+            ]
+        )
+        ground_truth = make_ground_truth(
+            [
+                {"field_id": "report_id_gt", "value": "A-001"},
+                {
+                    "field_id": "material_gt",
+                    "label": "Material",
+                    "field_key": "material",
+                    "value": "Carbon steel",
+                },
+            ]
+        )
+
+        record = self.engine.build_record(extraction, ground_truth)
+
+        self.assertEqual(record.metrics.eligible_field_count, 2)
+        self.assertEqual(record.metrics.missed_ground_truth_fields, 1)
+        self.assertEqual(record.metrics.missing_field_rate, 0.5)
+
+    def test_missing_field_rate_is_versioned_in_evaluation_contract(self) -> None:
+        record = self.engine.build_record(
+            make_extraction([{"field_id": "prediction", "value": "A-001"}]),
+            make_ground_truth([{"field_id": "truth", "value": "A-001"}]),
+        )
+        payload = record.model_dump(mode="python")
+        payload["schema_version"] = "1.1.0"
+
+        with self.assertRaises(ValidationError):
+            EvaluationRecord.model_validate(payload)
+
+    def test_aggregate_metrics_report_sample_size_and_field_denominators(self) -> None:
+        extraction = make_extraction(
+            [
+                {
+                    "field_id": "report_id_prediction",
+                    "label": "Report No",
+                    "normalized_label": "report_number",
+                    "value": "A-001",
+                }
+            ],
+            total_duration_ms=120,
+        )
+        ground_truth = make_ground_truth(
+            [
+                {"field_id": "report_id_gt", "value": "A-001"},
+                {
+                    "field_id": "material_gt",
+                    "label": "Material",
+                    "field_key": "material",
+                    "value": "Carbon steel",
+                },
+            ]
+        )
+        record = self.engine.build_record(extraction, ground_truth)
+
+        aggregate = aggregate_completed_evaluations([record, record])
+
+        self.assertEqual(aggregate.snapshot_count, 1)
+        self.assertEqual(aggregate.document_sample_size, 1)
+        self.assertEqual(aggregate.evaluated_field_count, 2)
+        self.assertEqual(aggregate.exact_string_accuracy, 0.5)
+        self.assertEqual(aggregate.missing_field_rate, 0.5)
+        self.assertEqual(aggregate.processing_time_document_count, 1)
+        self.assertEqual(aggregate.processing_time_per_page_ms, 120.0)
+
+    def test_aggregate_metrics_selects_latest_snapshot_per_document(self) -> None:
+        ground_truth = make_ground_truth([{"value": "A-001"}])
+        correct = self.engine.build_record(
+            make_extraction([{"field_id": "correct", "value": "A-001"}]),
+            ground_truth,
+        )
+        incorrect = self.engine.build_record(
+            make_extraction([{"field_id": "incorrect", "value": "wrong"}]),
+            ground_truth,
+        )
+        older = correct.model_copy(
+            update={
+                "evaluation_record_id": "eval_older",
+                "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc),
+            }
+        )
+        latest = incorrect.model_copy(
+            update={
+                "evaluation_record_id": "eval_latest",
+                "created_at": datetime(2026, 1, 2, tzinfo=timezone.utc),
+            }
+        )
+
+        aggregate = aggregate_completed_evaluations([latest, older])
+
+        self.assertEqual(aggregate.snapshot_count, 1)
+        self.assertEqual(aggregate.document_sample_size, 1)
+        self.assertEqual(aggregate.exact_string_accuracy, 0.0)
+
+    def test_aggregate_metrics_return_null_for_empty_denominators(self) -> None:
+        aggregate = aggregate_completed_evaluations([])
+
+        self.assertEqual(aggregate.snapshot_count, 0)
+        self.assertEqual(aggregate.document_sample_size, 0)
+        self.assertIsNone(aggregate.exact_string_accuracy)
+        self.assertIsNone(aggregate.missing_field_rate)
+        self.assertIsNone(aggregate.processing_time_per_page_ms)
+        self.assertEqual(aggregate.processing_time_document_count, 0)
+        self.assertIsNone(aggregate.human_review_active_duration_ms)
+        self.assertEqual(aggregate.human_review_document_count, 0)
+
+    def test_benchmark_checklist_excludes_duplicate_report_008(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            raw_directory = Path(temporary_directory) / "raw"
+            raw_directory.mkdir()
+            for filename in CANONICAL_UT_REPORTS:
+                (raw_directory / filename).write_bytes(filename.encode("utf-8"))
+            (raw_directory / "report_008.png").write_bytes(b"duplicate source")
+
+            checklist = build_dataset_checklist(
+                raw_directory=raw_directory,
+                extractions=[],
+                ground_truth_records=[],
+                evaluation_records=[],
+            )
+
+        self.assertEqual(len(checklist), 13)
+        self.assertNotIn("report_008.png", {item.filename for item in checklist})
+        self.assertEqual(
+            {item.status for item in checklist},
+            {"pending_extraction"},
+        )
+
+    def test_benchmark_requires_evaluation_of_latest_source_revisions(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            raw_directory = Path(temporary_directory) / "raw"
+            raw_directory.mkdir()
+            source_bytes = b"synthetic benchmark source"
+            (raw_directory / CANONICAL_UT_REPORTS[0]).write_bytes(source_bytes)
+            document_id = document_id_for_digest(
+                hashlib.sha256(source_bytes).hexdigest()
+            )
+            older_extraction = make_extraction(
+                [{"field_id": "older", "value": "A-001"}]
+            ).model_copy(
+                update={
+                    "document_id": document_id,
+                    "extraction_record_id": "ext_older",
+                    "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc),
+                }
+            )
+            latest_extraction = make_extraction(
+                [{"field_id": "latest", "value": "A-001"}]
+            ).model_copy(
+                update={
+                    "document_id": document_id,
+                    "extraction_record_id": "ext_latest",
+                    "created_at": datetime(2026, 1, 2, tzinfo=timezone.utc),
+                }
+            )
+            older_ground_truth = make_ground_truth(
+                [{"field_id": "older_gt", "value": "A-001"}]
+            ).model_copy(
+                update={
+                    "document_id": document_id,
+                    "ground_truth_record_id": "gt_older",
+                    "revision": 1,
+                }
+            )
+            latest_ground_truth = make_ground_truth(
+                [{"field_id": "latest_gt", "value": "A-001"}]
+            ).model_copy(
+                update={
+                    "document_id": document_id,
+                    "ground_truth_record_id": "gt_latest",
+                    "revision": 2,
+                }
+            )
+            old_evaluation = self.engine.build_record(
+                older_extraction,
+                older_ground_truth,
+            )
+
+            pending = build_dataset_checklist(
+                raw_directory=raw_directory,
+                extractions=[older_extraction, latest_extraction],
+                ground_truth_records=[older_ground_truth, latest_ground_truth],
+                evaluation_records=[old_evaluation],
+            )
+            latest_evaluation = self.engine.build_record(
+                latest_extraction,
+                latest_ground_truth,
+            )
+            complete = build_dataset_checklist(
+                raw_directory=raw_directory,
+                extractions=[older_extraction, latest_extraction],
+                ground_truth_records=[older_ground_truth, latest_ground_truth],
+                evaluation_records=[old_evaluation, latest_evaluation],
+            )
+
+        self.assertEqual(pending[0].status, "pending_evaluation")
+        self.assertEqual(pending[0].evaluation_snapshot_count, 1)
+        self.assertEqual(complete[0].status, "complete")
+        self.assertEqual(complete[0].evaluation_snapshot_count, 2)
 
     def test_unmatched_extraction_prediction_is_reported(self) -> None:
         extraction = make_extraction(
@@ -540,6 +758,29 @@ class EvaluationEngineTests(unittest.TestCase):
         self.assertEqual(record.metrics.eligible_field_count, 0)
         self.assertEqual(record.metrics.unmatched_predictions, 1)
         self.assertIsNone(record.metrics.exact_string_accuracy)
+        self.assertIsNone(record.metrics.missing_field_rate)
+        self.assertIn("missing_field_rate", record.metric_unavailability_reasons)
+
+    def test_present_ground_truth_without_source_reference_remains_evaluable(self) -> None:
+        extraction = make_extraction(
+            [
+                {
+                    "field_id": "prediction_1",
+                    "label": "Report No",
+                    "normalized_label": "report_number",
+                    "value": "A-001",
+                }
+            ]
+        )
+        ground_truth_payload = make_ground_truth([{"value": "A-001"}]).model_dump()
+        ground_truth_payload["fields"][0]["source_refs"] = []
+        ground_truth = GroundTruthRecord.model_validate(ground_truth_payload)
+
+        record = self.engine.build_record(extraction, ground_truth)
+
+        self.assertEqual(record.metrics.eligible_field_count, 1)
+        self.assertEqual(record.metrics.exact_string_accuracy, 1.0)
+        self.assertEqual(record.field_alignments[0].alignment_status, "matched")
 
 
 class EvaluationStorageTests(unittest.TestCase):
@@ -701,7 +942,9 @@ class EvaluationUITests(unittest.TestCase):
                     return_value=review_store,
                 ),
             ):
-                app = AppTest.from_file(str(ROOT / "evaluation_app.py")).run()
+                app = AppTest.from_file(str(ROOT / "evaluation_app.py")).run(
+                    timeout=10
+                )
 
                 self.assertFalse(app.exception)
                 self.assertFalse(evaluation_directory.exists())
@@ -791,7 +1034,9 @@ class EvaluationUITests(unittest.TestCase):
                     return_value=ReviewStore(root / "reviews"),
                 ),
             ):
-                app = AppTest.from_file(str(ROOT / "evaluation_app.py")).run()
+                app = AppTest.from_file(str(ROOT / "evaluation_app.py")).run(
+                    timeout=10
+                )
 
             self.assertFalse(app.exception)
             finalize_button = next(

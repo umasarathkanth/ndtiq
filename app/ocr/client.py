@@ -5,7 +5,10 @@ from time import perf_counter_ns
 
 import httpx
 
-from app.preprocessing.image_processor import preprocess_image
+from app.preprocessing.image_processor import (
+    ImageTransform,
+    preprocess_image_with_metadata,
+)
 
 OCR_SERVICE_URL_ENV = "NDTIQ_OCR_SERVICE_URL"
 DEFAULT_OCR_SERVICE_URL = "http://127.0.0.1:8001"
@@ -63,6 +66,7 @@ class TimedOCRResult:
     result: OCRResult
     preprocessing_duration_ms: int
     ocr_duration_ms: int
+    preprocessing_transform: ImageTransform | None = None
 
 
 def _require_integer(value: object, field_name: str) -> int:
@@ -164,25 +168,48 @@ def _recognize_processed_image(processed_image: bytes) -> OCRResult:
 def recognize_image_with_timings(image_bytes: bytes) -> TimedOCRResult:
     """Preprocess once, call OCR, and report measured phase durations."""
     preprocessing_started = perf_counter_ns()
-    processed_image = preprocess_image(image_bytes)
+    preprocessed = preprocess_image_with_metadata(image_bytes)
     preprocessing_duration_ms = max(
         0,
         round((perf_counter_ns() - preprocessing_started) / 1_000_000),
     )
 
     ocr_started = perf_counter_ns()
-    result = _recognize_processed_image(processed_image)
+    result = _recognize_processed_image(preprocessed.image_bytes)
     ocr_duration_ms = max(
         0,
         round((perf_counter_ns() - ocr_started) / 1_000_000),
     )
     return TimedOCRResult(
-        result=result,
+        result=_map_result_to_source(result, preprocessed.transform),
         preprocessing_duration_ms=preprocessing_duration_ms,
         ocr_duration_ms=ocr_duration_ms,
+        preprocessing_transform=preprocessed.transform,
     )
 
 
 def recognize_image(image_bytes: bytes) -> OCRResult:
     """Preprocess image bytes and return the OCR service's structured result."""
     return recognize_image_with_timings(image_bytes).result
+
+
+def _map_result_to_source(
+    result: OCRResult,
+    transform: ImageTransform,
+) -> OCRResult:
+    words = []
+    for word in result.words:
+        x, y, width, height = transform.to_source_box(
+            word.bounding_box.x,
+            word.bounding_box.y,
+            word.bounding_box.width,
+            word.bounding_box.height,
+        )
+        words.append(
+            OCRWord(
+                text=word.text,
+                confidence=word.confidence,
+                bounding_box=BoundingBox(x=x, y=y, width=width, height=height),
+            )
+        )
+    return OCRResult(text=result.text, words=tuple(words), word_count=result.word_count)

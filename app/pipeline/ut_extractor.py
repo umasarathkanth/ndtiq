@@ -10,6 +10,7 @@ from app.validation.types import (
     ConfidenceFlag,
     InitialReviewRecommendation,
 )
+from app.validation.ut_fields import validate_ut_value
 
 
 @dataclass(frozen=True)
@@ -73,7 +74,7 @@ _FIELD_SPECS = (
     ),
 )
 
-_CONFIDENCE_THRESHOLD = 60
+DEFAULT_OCR_CONFIDENCE_THRESHOLD = 60
 
 
 @dataclass(frozen=True)
@@ -116,7 +117,15 @@ class UTExtraction:
 def extract_ut_candidates(
     pages: Sequence[tuple[int, OCRResult]],
     extraction_record_id: str,
+    confidence_threshold: int = DEFAULT_OCR_CONFIDENCE_THRESHOLD,
 ) -> UTExtraction:
+    if (
+        isinstance(confidence_threshold, bool)
+        or not isinstance(confidence_threshold, int)
+        or not 0 <= confidence_threshold <= 100
+    ):
+        raise ValueError("confidence_threshold must be an integer from 0 to 100.")
+
     evidence_words: list[_EvidenceWord] = []
     for page_number, result in pages:
         first_index = len(evidence_words)
@@ -167,6 +176,7 @@ def extract_ut_candidates(
                 matches=matches,
                 extraction_record_id=extraction_record_id,
                 field_number=len(candidates) + 1,
+                confidence_threshold=confidence_threshold,
             )
             candidates.append(candidate)
             for note, severity in notes:
@@ -252,6 +262,7 @@ def _build_candidate(
     matches: Sequence[_LabelMatch],
     extraction_record_id: str,
     field_number: int,
+    confidence_threshold: int,
 ) -> tuple[ExtractionField, list[tuple[str, str]]]:
     line = lines[match.line_index]
     label_words = [line.words[position] for position in match.word_positions]
@@ -342,9 +353,10 @@ def _build_candidate(
         ConfidenceFlag.UNAVAILABLE
         if ocr_confidence is None
         else ConfidenceFlag.LOW
-        if ocr_confidence < _CONFIDENCE_THRESHOLD
+        if ocr_confidence < confidence_threshold
         else ConfidenceFlag.NORMAL
     )
+    field_validation = validate_ut_value(match.spec.key, raw_value)
 
     notes: list[tuple[str, str]] = []
     note_parts = []
@@ -377,6 +389,15 @@ def _build_candidate(
         notes.append(
             (f"OCR confidence requires review: {match.spec.key}.", "medium")
         )
+    if field_validation.status in {"warning", "ambiguous"}:
+        note_parts.extend(field_validation.messages)
+        notes.extend(
+            (
+                f"UT field validation requires review for {match.spec.key}: {message}",
+                "medium",
+            )
+            for message in field_validation.messages
+        )
 
     if raw_value is None:
         recommendation = InitialReviewRecommendation.MANUAL_TRANSCRIPTION_REQUIRED
@@ -386,6 +407,7 @@ def _build_candidate(
         used_next_line
         or spatial_gap_truncated
         or confidence_flag != ConfidenceFlag.NORMAL
+        or field_validation.status in {"warning", "ambiguous"}
     ):
         recommendation = InitialReviewRecommendation.NEEDS_HUMAN_REVIEW
     else:
@@ -406,6 +428,7 @@ def _build_candidate(
         page_number=line.page_number,
         bounding_box=bounding_box,
         ocr_confidence=ocr_confidence,
+        field_validation=field_validation,
         confidence_flag=confidence_flag,
         initial_review_recommendation=recommendation,
         review_note=note,

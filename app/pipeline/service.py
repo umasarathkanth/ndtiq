@@ -19,7 +19,7 @@ from app.ocr.client import (
 )
 from app.pipeline.storage import ExtractionStore
 from app.pipeline.ut_extractor import extract_ut_candidates
-from app.preprocessing.image_processor import ImagePreprocessingError
+from app.preprocessing.image_processor import ImagePreprocessingError, ImageTransform
 from app.validation.extraction import ExtractionRecord
 from app.validation.types import (
     ConfidenceFlag,
@@ -77,8 +77,10 @@ class DocumentProcessingService:
         source = load_source_bytes(filename, content)
         source_loading_ms = _elapsed_ms(source_started, perf_counter_ns())
         _require_local_ocr_endpoint()
+        confidence_threshold = _configured_ocr_confidence_threshold()
 
         page_results = []
+        preprocessing_transforms = []
         preprocessing_ms = source_loading_ms
         ocr_ms = 0
         for page in source.pages:
@@ -104,13 +106,47 @@ class DocumentProcessingService:
                 raise PageOCRFailure(
                     f"OCR returned invalid evidence or timings for page {page.page_number}."
                 )
+            transform = timed_result.preprocessing_transform
+            if transform is not None and not isinstance(transform, ImageTransform):
+                raise PageOCRFailure(
+                    f"OCR returned invalid preprocessing metadata for page {page.page_number}."
+                )
+            if transform is not None:
+                if (
+                    transform.source_width_px != page.width_px
+                    or transform.source_height_px != page.height_px
+                ):
+                    raise PageOCRFailure(
+                        f"Preprocessing metadata does not match page {page.page_number}."
+                    )
+                preprocessing_transforms.append(
+                    {
+                        "page_number": page.page_number,
+                        "source_width_px": transform.source_width_px,
+                        "source_height_px": transform.source_height_px,
+                        "processed_width_px": transform.processed_width_px,
+                        "processed_height_px": transform.processed_height_px,
+                        "exif_orientation": transform.exif_orientation,
+                        "deskew_correction_degrees": (
+                            transform.deskew_correction_degrees
+                        ),
+                        "deskew_status": transform.deskew_status,
+                        "source_to_processed_affine": (
+                            transform.source_to_processed
+                        ),
+                    }
+                )
             page_results.append((page.page_number, timed_result.result))
             preprocessing_ms += timed_result.preprocessing_duration_ms
             ocr_ms += timed_result.ocr_duration_ms
 
         extraction_started = perf_counter_ns()
         record_id = self.store.new_record_id()
-        candidates = extract_ut_candidates(page_results, record_id)
+        candidates = extract_ut_candidates(
+            page_results,
+            record_id,
+            confidence_threshold=confidence_threshold,
+        )
         extraction_ms = _elapsed_ms(extraction_started, perf_counter_ns())
 
         full_ocr_text = "\n\f\n".join(result.text for _, result in page_results)
@@ -220,6 +256,7 @@ class DocumentProcessingService:
                     ),
                 },
                 "privacy_redactions": [],
+                "preprocessing_transforms": preprocessing_transforms,
             },
             "review_flags": [
                 flag.model_dump(mode="python")
@@ -235,13 +272,17 @@ class DocumentProcessingService:
                     "candidate's source words."
                 ),
                 "confidence_flag_rules": {
-                    ConfidenceFlag.LOW.value: "Mean OCR confidence is below 60.",
-                    ConfidenceFlag.NORMAL.value: "Mean OCR confidence is at least 60.",
+                    ConfidenceFlag.LOW.value: (
+                        f"Mean OCR confidence is below {confidence_threshold}."
+                    ),
+                    ConfidenceFlag.NORMAL.value: (
+                        f"Mean OCR confidence is at least {confidence_threshold}."
+                    ),
                     ConfidenceFlag.UNAVAILABLE.value: (
                         "No source word has an OCR confidence value."
                     ),
                 },
-                "threshold": 60,
+                "threshold": confidence_threshold,
                 "threshold_status": "provisional",
                 "threshold_validation": "Not empirically validated for UT reports.",
             },
@@ -302,6 +343,21 @@ def _require_local_ocr_endpoint() -> None:
             "The OCR endpoint must use local loopback HTTP; external OCR endpoints "
             "are not permitted for document processing."
         )
+
+
+def _configured_ocr_confidence_threshold() -> int:
+    raw_threshold = os.getenv("NDTIQ_OCR_CONFIDENCE_THRESHOLD", "60")
+    try:
+        threshold = int(raw_threshold)
+    except ValueError as exc:
+        raise DocumentProcessingError(
+            "NDTIQ_OCR_CONFIDENCE_THRESHOLD must be an integer from 0 to 100."
+        ) from exc
+    if not 0 <= threshold <= 100:
+        raise DocumentProcessingError(
+            "NDTIQ_OCR_CONFIDENCE_THRESHOLD must be an integer from 0 to 100."
+        )
+    return threshold
 
 
 def _elapsed_ms(started_ns: int, ended_ns: int) -> int:

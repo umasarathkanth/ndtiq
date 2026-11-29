@@ -14,15 +14,31 @@ from app.annotation.storage import (
 from app.validation.types import BoundingBox, SourceReference
 
 VALUE_STATUSES = ("present", "illegible", "not_present", "not_applicable")
-PREVIEW_BASE_WIDTH_PX = 440
-PANE_HEIGHT_PX = 700
+VALUE_STATUS_LABELS = {
+    "present": "Present and readable",
+    "illegible": "Present but unreadable",
+    "not_present": "Not present in the report",
+    "not_applicable": "Not applicable",
+}
 
 
 def render_app() -> None:
-    st.title("NDTiQ — Ground-truth annotation")
+    st.title("NDTiQ — Ground Truth Annotation")
     st.caption(
-        "Inspect the original source document and transcribe independently. "
-        "No OCR or extraction suggestions are loaded."
+        "Read the original report and transcribe independently. "
+        "This workflow does not load OCR or extraction suggestions."
+    )
+    st.info(
+        "Open and read the original report, then enter each label and value "
+        "exactly as shown. "
+        "Add one field for each piece of information, including items not detected "
+        "by software. Do not guess missing or unreadable values. For those cases, "
+        "turn on 'Value needs special handling?' and choose the matching status. "
+        "Complete annotations without using extraction predictions as a reference."
+    )
+    st.caption(
+        'Example only: report label "Date of Examination" -> value "27.07.2025". '
+        "These example values are not prefilled ground truth."
     )
 
     repository = RawSourceRepository()
@@ -42,149 +58,240 @@ def render_app() -> None:
         st.warning("No supported PDF, JPG, or PNG reports were found in data/raw/.")
         return
 
-    preview_column, annotation_column = st.columns([1, 1.25], gap="medium")
+    selected_filename = st.selectbox(
+        "Original report",
+        filenames,
+        help="Choose the source document you are reading. Only the original is shown.",
+    )
+    if st.session_state.get("annotation_selected_filename") != selected_filename:
+        try:
+            loaded_source = repository.load(selected_filename)
+        except SourceDocumentError as exc:
+            st.error(str(exc))
+            return
+        st.session_state["annotation_selected_filename"] = selected_filename
+        st.session_state["annotation_loaded_source"] = loaded_source
+        st.session_state["annotation_document_id"] = loaded_source.document_id
+        st.session_state["annotation_fields"] = drafts_by_document.get(
+            loaded_source.document_id, []
+        )
+
+    source: LoadedSource = st.session_state["annotation_loaded_source"]
+    try:
+        saved_records = store.records_for_document(source.document_id)
+    except GroundTruthStorageError as exc:
+        st.error(str(exc))
+        return
+
+    st.caption(
+        f"{source.filename} · Finalized revisions: {len(saved_records)} · "
+        "Current draft: not saved"
+    )
+    preview_column, annotation_column = st.columns([1, 1.25], gap="large")
     with preview_column:
-        with st.container(height=PANE_HEIGHT_PX, border=True):
-            selected_filename = st.selectbox("Source report", filenames)
-            if st.session_state.get("annotation_selected_filename") != selected_filename:
-                try:
-                    loaded_source = repository.load(selected_filename)
-                except SourceDocumentError as exc:
-                    st.error(str(exc))
-                    return
-                st.session_state["annotation_selected_filename"] = selected_filename
-                st.session_state["annotation_loaded_source"] = loaded_source
-                st.session_state["annotation_document_id"] = loaded_source.document_id
-                st.session_state["annotation_fields"] = drafts_by_document.get(
-                    loaded_source.document_id, []
-                )
-
-            source: LoadedSource = st.session_state["annotation_loaded_source"]
-            try:
-                saved_records = store.records_for_document(source.document_id)
-            except GroundTruthStorageError as exc:
-                st.error(str(exc))
-                return
-
-            st.caption(
-                f"{source.filename} · Finalized revisions: {len(saved_records)} · "
-                "Current draft: not saved"
-            )
-            st.subheader("Source document")
+        with st.container(border=True):
+            st.subheader("1. Original report")
+            st.caption("Keep this source open while transcribing.")
             page_number = st.selectbox(
-                "Inspect page",
+                "Inspect report page",
                 options=[page.page_number for page in source.pages],
                 format_func=lambda value: f"Page {value} of {len(source.pages)}",
                 key=f"annotation_view_page_{source.document_id}",
             )
             page = source.pages[page_number - 1]
-            st.caption(f"Current page: {page.page_number} of {len(source.pages)}")
-            zoom_percent = st.slider(
-                "Preview zoom",
-                min_value=50,
-                max_value=150,
-                value=100,
-                step=25,
-                format="%d%%",
-                key=f"annotation_preview_zoom_{source.document_id}",
-            )
-            preview_width = round(
-                min(page.width_px, PREVIEW_BASE_WIDTH_PX) * zoom_percent / 100
-            )
+            st.caption("Select the preview to open the page at full size.")
             st.image(
                 page.image_bytes,
                 caption=f"{source.filename} — page {page.page_number}",
-                width=max(1, preview_width),
+                width="stretch",
             )
 
     with annotation_column:
-        with st.container(height=PANE_HEIGHT_PX, border=True):
-            st.subheader("Transcribe fields")
-            for field_draft in list(st.session_state["annotation_fields"]):
+        with st.container(border=True):
+            st.subheader("2. Ground-truth fields")
+            st.caption(
+                "Enter the wording from the report. Field labels are the headings "
+                "printed beside or above the information."
+            )
+            field_drafts = list(st.session_state["annotation_fields"])
+            if not field_drafts:
+                st.caption(
+                    "No fields added yet. Select Add another field below to begin."
+                )
+
+            for index, field_draft in enumerate(field_drafts, start=1):
                 field_id = field_draft["ground_truth_field_id"]
                 _initialize_field_state(field_id, page_count=len(source.pages))
                 with st.container(border=True):
                     header_columns = st.columns([3, 1])
                     with header_columns[0]:
-                        st.caption(f"Ground-truth field ID: `{field_id}`")
+                        st.markdown(f"**Field {index}**")
                     with header_columns[1]:
-                        if st.button("Remove", key=_key(field_id, "remove")):
+                        if st.button(
+                            "Remove field",
+                            key=_key(field_id, "remove"),
+                            help="Remove this unsaved field if it was added by mistake.",
+                        ):
                             _remove_field_state(field_id)
                             st.rerun()
 
-                    columns = st.columns([1, 1])
-                    with columns[0]:
-                        st.text_input("Label transcription", key=_key(field_id, "label"))
-                        st.text_input(
-                            "Optional annotator-defined field key",
-                            key=_key(field_id, "field_key"),
-                        )
-                    with columns[1]:
-                        st.selectbox(
+                    st.text_input(
+                        "Field label (required)",
+                        placeholder="e.g., Date of Examination",
+                        help=(
+                            "The heading or name printed in the report, for example "
+                            "'Date of Examination'. This example is not prefilled."
+                        ),
+                        key=_key(field_id, "label"),
+                    )
+
+                    special_handling = st.checkbox(
+                        "Value needs special handling?",
+                        help=(
+                            "Leave off for the normal case: a readable value is "
+                            "automatically marked Present."
+                        ),
+                        key=_key(field_id, "special_handling"),
+                    )
+                    status = "present"
+                    if special_handling:
+                        status = st.selectbox(
                             "Value status",
                             VALUE_STATUSES,
+                            format_func=lambda value: VALUE_STATUS_LABELS[value],
+                            help=(
+                                "Choose the existing status that describes this "
+                                "field's value."
+                            ),
                             key=_key(field_id, "value_status"),
                         )
-                        if st.session_state[_key(field_id, "value_status")] == "present":
-                            st.text_area(
-                                "Ground-truth value",
-                                key=_key(field_id, "ground_truth_value"),
-                            )
-                        else:
-                            st.caption("This status stores a null ground-truth value.")
 
-                    location_columns = st.columns([1, 1])
-                    with location_columns[0]:
-                        field_page_number = st.selectbox(
-                            "Source page",
-                            options=[item.page_number for item in source.pages],
-                            key=_key(field_id, "source_page"),
+                    if status == "present":
+                        st.text_area(
+                            "Ground-truth value (required)",
+                            placeholder="e.g., 27.07.2025",
+                            help=(
+                                "Enter the actual value printed beside or under the "
+                                "label. Do not correct, infer, or normalize it."
+                            ),
+                            key=_key(field_id, "ground_truth_value"),
                         )
-                    with location_columns[1]:
+                    else:
+                        st.caption(
+                            "No value will be stored for this status. Do not enter a "
+                            "guess for missing or unreadable text."
+                        )
+
+                    repeated_label = st.checkbox(
+                        "This label appears more than once",
+                        help=(
+                            "Only turn this on for repeated labels; occurrence "
+                            "details will then be available."
+                        ),
+                        key=_key(field_id, "repeated_label"),
+                    )
+                    if repeated_label:
                         st.number_input(
-                            "Occurrence (for repeated labels)",
+                            "Occurrence (required for repeated labels)",
                             min_value=1,
                             step=1,
+                            help=(
+                                "Count matching labels from top to bottom, then "
+                                "left to right. Use 2 for the second occurrence."
+                            ),
                             key=_key(field_id, "occurrence"),
                         )
-                    st.checkbox(
-                        "Add bounding box",
-                        key=_key(field_id, "include_bbox"),
-                    )
 
-                    if st.session_state[_key(field_id, "include_bbox")]:
-                        field_page = source.pages[field_page_number - 1]
-                        st.caption(
-                            "Coordinates are pixels on the selected source page "
-                            f"({field_page.width_px} × {field_page.height_px})."
+                    include_source_reference = st.checkbox(
+                        "Add source reference (optional)",
+                        help=(
+                            "Optionally identify the page and location. A reference "
+                            "can help with repeated-label alignment during evaluation."
+                        ),
+                        key=_key(field_id, "include_source_reference"),
+                    )
+                    if include_source_reference:
+                        field_page_number = st.selectbox(
+                            "Page where this information appears",
+                            options=[item.page_number for item in source.pages],
+                            format_func=lambda value: f"Page {value}",
+                            help="Select the page containing this field.",
+                            key=_key(field_id, "source_page"),
                         )
-                        bbox_columns = st.columns(4)
-                        for column, coordinate, maximum in zip(
-                            bbox_columns,
-                            ("x", "y", "width", "height"),
-                            (
-                                field_page.width_px,
-                                field_page.height_px,
-                                field_page.width_px,
-                                field_page.height_px,
-                            ),
-                        ):
-                            with column:
-                                st.number_input(
-                                    coordinate,
-                                    min_value=0 if coordinate in {"x", "y"} else 1,
-                                    max_value=maximum,
-                                    step=1,
-                                    key=_key(field_id, coordinate),
-                                )
-                    st.text_input(
-                        "Optional source-location note",
-                        key=_key(field_id, "source_note"),
-                    )
+                        with st.expander("Optional source context and precise location"):
+                            st.text_input(
+                                "Location or context (optional)",
+                                placeholder="e.g., results table, second row",
+                                help=(
+                                    "Describe where the label/value appears if it "
+                                    "would help another reviewer find it."
+                                ),
+                                key=_key(field_id, "source_note"),
+                            )
+                            include_bbox = st.checkbox(
+                                "Add precise pixel coordinates (optional)",
+                                help=(
+                                    "Use only if you need to mark an exact rectangle "
+                                    "around this information."
+                                ),
+                                key=_key(field_id, "include_bbox"),
+                            )
 
-            controls = st.columns([1, 1, 4])
+                        if include_bbox:
+                            field_page = source.pages[field_page_number - 1]
+                            st.caption(
+                                "Coordinates are measured in pixels from the top-left "
+                                f"of this page ({field_page.width_px} × "
+                                f"{field_page.height_px})."
+                            )
+                            bbox_columns = st.columns(4)
+                            x_key = _key(field_id, "x")
+                            y_key = _key(field_id, "y")
+                            with bbox_columns[0]:
+                                x = st.number_input(
+                                    "Left",
+                                    min_value=0,
+                                    max_value=field_page.width_px - 1,
+                                    step=1,
+                                    key=x_key,
+                                )
+                            with bbox_columns[1]:
+                                y = st.number_input(
+                                    "Top",
+                                    min_value=0,
+                                    max_value=field_page.height_px - 1,
+                                    step=1,
+                                    key=y_key,
+                                )
+                            with bbox_columns[2]:
+                                st.number_input(
+                                    "Width",
+                                    min_value=1,
+                                    max_value=field_page.width_px - x,
+                                    step=1,
+                                    key=_key(field_id, "width"),
+                                )
+                            with bbox_columns[3]:
+                                st.number_input(
+                                    "Height",
+                                    min_value=1,
+                                    max_value=field_page.height_px - y,
+                                    step=1,
+                                    key=_key(field_id, "height"),
+                                )
+
+            st.divider()
+            st.subheader("3. Save your annotation")
+            st.caption(
+                "Add all fields before finalizing. Finalized records are validated "
+                "and saved as a new immutable revision."
+            )
+            controls = st.columns([1, 1])
             with controls[0]:
-                if st.button("Add field"):
+                if st.button(
+                    "Add another field",
+                    help="Add a blank field for another item in the report.",
+                ):
                     field_id = store.new_field_id()
                     st.session_state["annotation_fields"].append(
                         {"ground_truth_field_id": field_id}
@@ -229,42 +336,70 @@ def _field_from_state(
     field_id: str,
     store: GroundTruthStore,
 ):
-    status = st.session_state[_key(field_id, "value_status")]
-    value = st.session_state.get(_key(field_id, "ground_truth_value"), "")
-    ground_truth_value = value if status == "present" and value.strip() else None
-    page_number = st.session_state[_key(field_id, "source_page")]
-    bbox = None
-    if st.session_state[_key(field_id, "include_bbox")]:
-        bbox = BoundingBox(
-            x=st.session_state[_key(field_id, "x")],
-            y=st.session_state[_key(field_id, "y")],
-            width=st.session_state[_key(field_id, "width")],
-            height=st.session_state[_key(field_id, "height")],
-        )
-    note = st.session_state[_key(field_id, "source_note")]
-    source_ref = SourceReference(
-        page_number=page_number,
-        bounding_box=bbox,
-        note=note.strip() or None,
+    status = (
+        st.session_state[_key(field_id, "value_status")]
+        if st.session_state[_key(field_id, "special_handling")]
+        else "present"
     )
+    value = st.session_state.get(_key(field_id, "ground_truth_value"), "")
+    if status == "present":
+        if not value.strip():
+            raise ValueError(
+                "A Present field needs a ground-truth value. Enter the value or "
+                "choose special handling and a different status."
+            )
+        ground_truth_value = value
+    else:
+        ground_truth_value = None
+
+    source_ref = None
+    if st.session_state[_key(field_id, "include_source_reference")]:
+        bbox = None
+        if st.session_state[_key(field_id, "include_bbox")]:
+            bbox = BoundingBox(
+                x=st.session_state[_key(field_id, "x")],
+                y=st.session_state[_key(field_id, "y")],
+                width=st.session_state[_key(field_id, "width")],
+                height=st.session_state[_key(field_id, "height")],
+            )
+        note = st.session_state[_key(field_id, "source_note")]
+        source_ref = SourceReference(
+            page_number=st.session_state[_key(field_id, "source_page")],
+            bounding_box=bbox,
+            note=note.strip() or None,
+        )
     return store.create_field(
         label_transcription=st.session_state[_key(field_id, "label")].strip() or None,
-        field_key=st.session_state[_key(field_id, "field_key")].strip() or None,
+        field_key=None,
         ground_truth_value=ground_truth_value,
         value_status=status,
-        occurrence=st.session_state[_key(field_id, "occurrence")],
+        occurrence=(
+            st.session_state[_key(field_id, "occurrence")]
+            if st.session_state[_key(field_id, "repeated_label")]
+            else 1
+        ),
         source_ref=source_ref,
     )
 
 
 def _initialize_field_state(field_id: str, page_count: int) -> None:
+    legacy_value_status = st.session_state.get(
+        _key(field_id, "value_status"),
+        "present",
+    )
+    has_legacy_source_reference = any(
+        _key(field_id, name) in st.session_state
+        for name in ("source_page", "source_note", "include_bbox")
+    )
     defaults = {
         "label": "",
-        "field_key": "",
         "value_status": "present",
+        "special_handling": legacy_value_status != "present",
         "ground_truth_value": "",
         "source_page": 1,
+        "include_source_reference": has_legacy_source_reference,
         "include_bbox": False,
+        "repeated_label": False,
         "occurrence": 1,
         "source_note": "",
         "x": 0,

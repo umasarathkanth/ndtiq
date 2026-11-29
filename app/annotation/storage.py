@@ -40,7 +40,7 @@ class GroundTruthStore:
         ground_truth_value: str | None,
         value_status: str,
         occurrence: int,
-        source_ref: SourceReference,
+        source_ref: SourceReference | None = None,
     ) -> GroundTruthField:
         if not (label_transcription and label_transcription.strip()) and not (
             field_key and field_key.strip()
@@ -53,7 +53,7 @@ class GroundTruthStore:
             ground_truth_value=ground_truth_value,
             value_status=value_status,
             occurrence=occurrence,
-            source_refs=[source_ref],
+            source_refs=[source_ref] if source_ref is not None else [],
             human_review_required=None,
         )
 

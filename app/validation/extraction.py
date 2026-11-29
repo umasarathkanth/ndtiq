@@ -1,6 +1,13 @@
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, StrictBool, StrictStr, field_validator, model_validator
+from pydantic import (
+    Field,
+    FiniteFloat,
+    StrictBool,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
 from app.validation.types import (
     BoundingBox,
@@ -14,6 +21,7 @@ from app.validation.types import (
     PositiveInt,
     ReviewStatus,
 )
+from app.validation.ut_fields import FieldValidation
 
 
 class DocumentTypeMetadata(ContractModel):
@@ -43,6 +51,7 @@ class ExtractionField(ContractModel):
     raw_value_ocr: StrictStr | None
     extracted_value: StrictStr | None
     extraction_confidence: ConfidenceScore | None = None
+    field_validation: FieldValidation | None = None
     page_number: PositiveInt
     bounding_box: BoundingBox
     ocr_confidence: ConfidenceScore | None
@@ -101,6 +110,28 @@ class CoordinateLineReconstruction(ContractModel):
     handling: StrictStr
 
 
+class PagePreprocessingTransform(ContractModel):
+    page_number: PositiveInt
+    source_width_px: PositiveInt
+    source_height_px: PositiveInt
+    processed_width_px: PositiveInt
+    processed_height_px: PositiveInt
+    exif_orientation: Annotated[NonNegativeInt, Field(le=8)]
+    deskew_correction_degrees: FiniteFloat
+    deskew_status: StrictStr
+    source_to_processed_affine: tuple[FiniteFloat, ...]
+
+    @field_validator("source_to_processed_affine")
+    @classmethod
+    def affine_has_six_values(
+        cls,
+        value: tuple[float, ...],
+    ) -> tuple[float, ...]:
+        if len(value) != 6:
+            raise ValueError("source_to_processed_affine requires six values")
+        return value
+
+
 class OCRSnapshot(ContractModel):
     text_ocr: StrictStr
     word_records: list[OCRWordRecord]
@@ -110,6 +141,9 @@ class OCRSnapshot(ContractModel):
     word_text_mapping: WordTextMapping
     coordinate_line_reconstruction: CoordinateLineReconstruction
     privacy_redactions: list[StrictStr]
+    preprocessing_transforms: list[PagePreprocessingTransform] = Field(
+        default_factory=list
+    )
 
     @model_validator(mode="after")
     def validates_word_counts(self) -> "OCRSnapshot":

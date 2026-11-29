@@ -287,6 +287,10 @@ class EvaluationEngine:
             if item.ground_truth_field_id is not None
         ]
         eligible_count = len(ground_truth_by_id)
+        missed_count = sum(
+            item.alignment_status == "missed_extraction"
+            for item in alignments
+        )
         exact_accuracy = (
             sum(bool(value) for value in exact_results) / eligible_count
             if eligible_count
@@ -321,6 +325,12 @@ class EvaluationEngine:
             reasons["field_specific_normalized_accuracy"] = (
                 "No present ground-truth fields are eligible for value comparison."
             )
+            reasons["missing_field_rate"] = (
+                "No present ground-truth fields are eligible for a missing-field denominator."
+            )
+            missing_field_rate = None
+        else:
+            missing_field_rate = missed_count / eligible_count
         if incorrect_predictions:
             wrong_flag_rate = sum(
                 bool(item.predicted_review_required)
@@ -373,10 +383,8 @@ class EvaluationEngine:
             eligible_field_count=eligible_count,
             exact_string_accuracy=exact_accuracy,
             field_specific_normalized_accuracy=normalized_accuracy,
-            missed_ground_truth_fields=sum(
-                item.alignment_status == "missed_extraction"
-                for item in alignments
-            ),
+            missing_field_rate=missing_field_rate,
+            missed_ground_truth_fields=missed_count,
             unmatched_predictions=sum(
                 item.alignment_status == "unmatched_prediction"
                 for item in alignments
@@ -385,7 +393,7 @@ class EvaluationEngine:
             false_positive_flag_rate=false_positive_flag_rate,
         )
         return EvaluationRecord(
-            schema_version="1.1.0",
+            schema_version="1.2.0",
             record_type="evaluation",
             document_id=extraction.document_id,
             evaluation_record_id=f"ev_{uuid4().hex}",

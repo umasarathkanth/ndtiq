@@ -15,6 +15,10 @@ from app.review.extractions import (
     ExtractionRepository,
     ExtractionRepositoryError,
 )
+from app.review.final_result import (
+    FinalResultError,
+    build_final_reviewed_record,
+)
 from app.review.storage import (
     ReviewStorageError,
     ReviewStore,
@@ -24,6 +28,7 @@ from app.validation.evaluation import EvaluationRecord
 from app.validation.extraction import ExtractionRecord
 from app.validation.ground_truth import GroundTruthRecord
 from app.validation.review import ReviewRecord
+from app.validation.final_result import FinalReviewedRecord
 
 ExportRecordType = Literal["extraction", "ground_truth", "review", "evaluation"]
 RecordModel = ExtractionRecord | GroundTruthRecord | ReviewRecord | EvaluationRecord
@@ -313,6 +318,157 @@ def build_extraction_csv_download(artifact: ExportArtifact) -> DownloadFile:
         mime_type="text/csv",
         data=output.getvalue().encode("utf-8-sig"),
     )
+
+
+def build_final_reviewed_json_download(
+    extraction: ExtractionRecord,
+    review_record: ReviewRecord | None,
+) -> DownloadFile:
+    record = _build_validated_final_record(extraction, review_record)
+    try:
+        text = json.dumps(
+            record.model_dump(mode="json"),
+            ensure_ascii=False,
+            indent=2,
+            allow_nan=False,
+        ) + "\n"
+    except (TypeError, ValueError) as exc:
+        raise ExportError("The final reviewed result cannot be represented as JSON.") from exc
+    filename = _final_result_filename(record, "json")
+    return DownloadFile(
+        filename=filename,
+        mime_type="application/json",
+        data=text.encode("utf-8"),
+    )
+
+
+def build_final_reviewed_csv_download(
+    extraction: ExtractionRecord,
+    review_record: ReviewRecord | None,
+) -> DownloadFile:
+    record = _build_validated_final_record(extraction, review_record)
+    columns = (
+        "document_id",
+        "source_filename",
+        "extraction_record_id",
+        "review_record_id",
+        "target_field_key",
+        "extraction_field_id",
+        "label_ocr",
+        "raw_value_ocr",
+        "original_extracted_value",
+        "final_reviewed_value",
+        "review_status",
+        "review_action",
+        "review_event_id",
+        "reviewer_id",
+        "reviewed_at",
+        "reason",
+        "ocr_confidence",
+        "extraction_confidence",
+        "confidence_flag",
+        "validation_status",
+        "validation_messages_json",
+        "page_number",
+        "bounding_box_x",
+        "bounding_box_y",
+        "bounding_box_width",
+        "bounding_box_height",
+        "source_word_indices_json",
+        "source_location_note",
+    )
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(
+        output,
+        fieldnames=columns,
+        lineterminator="\r\n",
+        extrasaction="raise",
+    )
+    writer.writeheader()
+    candidates = [
+        (target.field_key, candidate)
+        for target in record.target_fields
+        for candidate in target.candidates
+    ]
+    candidates.extend(
+        (candidate.target_field_key, candidate)
+        for candidate in record.additional_fields
+    )
+    for target_key, candidate in candidates:
+        box = candidate.bounding_box
+        writer.writerow(
+            {
+                "document_id": record.document_id,
+                "source_filename": record.source_filename,
+                "extraction_record_id": record.extraction_record_id,
+                "review_record_id": record.review_record_id,
+                "target_field_key": target_key,
+                "extraction_field_id": candidate.extraction_field_id,
+                "label_ocr": candidate.label_ocr,
+                "raw_value_ocr": candidate.raw_value_ocr,
+                "original_extracted_value": candidate.original_extracted_value,
+                "final_reviewed_value": candidate.final_reviewed_value,
+                "review_status": candidate.review_status,
+                "review_action": (
+                    candidate.review_action.value
+                    if candidate.review_action is not None
+                    else None
+                ),
+                "review_event_id": candidate.review_event_id,
+                "reviewer_id": candidate.reviewer_id,
+                "reviewed_at": (
+                    candidate.reviewed_at.isoformat()
+                    if candidate.reviewed_at is not None
+                    else None
+                ),
+                "reason": candidate.reason,
+                "ocr_confidence": candidate.ocr_confidence,
+                "extraction_confidence": candidate.extraction_confidence,
+                "confidence_flag": (
+                    candidate.confidence_flag.value
+                    if candidate.confidence_flag is not None
+                    else None
+                ),
+                "validation_status": candidate.validation.status,
+                "validation_messages_json": json.dumps(
+                    candidate.validation.messages,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
+                "page_number": candidate.page_number,
+                "bounding_box_x": box.x if box is not None else None,
+                "bounding_box_y": box.y if box is not None else None,
+                "bounding_box_width": box.width if box is not None else None,
+                "bounding_box_height": box.height if box is not None else None,
+                "source_word_indices_json": json.dumps(
+                    candidate.source_word_indices,
+                    separators=(",", ":"),
+                ),
+                "source_location_note": candidate.source_location_note,
+            }
+        )
+    return DownloadFile(
+        filename=_final_result_filename(record, "csv"),
+        mime_type="text/csv",
+        data=output.getvalue().encode("utf-8-sig"),
+    )
+
+
+def _build_validated_final_record(
+    extraction: ExtractionRecord,
+    review_record: ReviewRecord | None,
+) -> FinalReviewedRecord:
+    try:
+        record = build_final_reviewed_record(extraction, review_record)
+        return FinalReviewedRecord.model_validate(record.model_dump(mode="python"))
+    except (FinalResultError, ValidationError, ValueError) as exc:
+        raise ExportError(f"The final reviewed result is invalid: {exc}") from exc
+
+
+def _final_result_filename(record: FinalReviewedRecord, extension: str) -> str:
+    document = _filename_component(record.document_id)
+    extraction = _filename_component(record.extraction_record_id)
+    return f"ndtiq_final_{document}_{extraction}.{extension}"
 
 
 def _read_validated_payload(artifact: ExportArtifact) -> dict:

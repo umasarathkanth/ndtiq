@@ -1,7 +1,13 @@
 import streamlit as st
 from pydantic import ValidationError
 
+from app.annotation.sources import PROJECT_ROOT
 from app.annotation.storage import GroundTruthStorageError, GroundTruthStore
+from app.evaluation.benchmark import (
+    aggregate_completed_evaluations,
+    build_dataset_checklist,
+    canonical_dataset_document_ids,
+)
 from app.evaluation.engine import (
     AlignmentProposal,
     EvaluationEngine,
@@ -39,6 +45,31 @@ def render_evaluation_app() -> None:
     except ExtractionRepositoryError as exc:
         st.error(str(exc))
         return
+    try:
+        benchmark_document_ids = canonical_dataset_document_ids(
+            PROJECT_ROOT / "data" / "raw"
+        )
+        ground_truth_records = [
+            record
+            for document_id in benchmark_document_ids.values()
+            for record in ground_truth_store.records_for_document(document_id)
+        ]
+        saved_evaluation_records = [
+            record
+            for document_id in benchmark_document_ids.values()
+            for record in evaluation_store.records_for_document(document_id)
+        ]
+        checklist = build_dataset_checklist(
+            raw_directory=PROJECT_ROOT / "data" / "raw",
+            extractions=[artifact.record for artifact in artifacts],
+            ground_truth_records=ground_truth_records,
+            evaluation_records=saved_evaluation_records,
+        )
+    except (GroundTruthStorageError, EvaluationStorageError, OSError, ValueError) as exc:
+        st.error(f"The UT benchmark checklist could not be loaded: {exc}")
+        return
+    _render_dataset_checklist(checklist)
+    _render_aggregate_metrics(saved_evaluation_records)
     if not artifacts:
         st.warning("No valid extraction records were found in data/extracted/.")
         return
@@ -337,7 +368,7 @@ def _render_metrics(record: EvaluationRecord) -> None:
         st.info("Metrics are unavailable until evaluation is complete.")
         return
     st.markdown("**Evaluation metrics**")
-    columns = st.columns(4)
+    columns = st.columns(5)
     columns[0].metric(
         "Exact field accuracy",
         _percentage(metrics.exact_string_accuracy),
@@ -357,6 +388,14 @@ def _render_metrics(record: EvaluationRecord) -> None:
         "False-positive flag rate",
         _percentage(metrics.false_positive_flag_rate),
         help="Correct predictions flagged despite ground truth saying review was not required, divided by all correct predictions.",
+    )
+    columns[4].metric(
+        "Missing-field rate",
+        _percentage(metrics.missing_field_rate),
+        help=(
+            "Present ground-truth fields with no aligned extraction divided by all "
+            "present ground-truth fields; null when there are no eligible fields."
+        ),
     )
     st.caption(
         f"Eligible ground-truth fields: {metrics.eligible_field_count} · "
@@ -383,3 +422,82 @@ def _percentage(value: float | None) -> str:
 
 def _duration(value: float | int | None) -> str:
     return "Unavailable" if value is None else f"{value:g} ms"
+
+
+def _render_dataset_checklist(checklist) -> None:
+    st.subheader("13 unique user-confirmed UT benchmark reports")
+    st.caption(
+        "The canonical `report_001.jpg` is included. Duplicate `report_008.png` "
+        "is excluded. Ground truth must be independently read and finalized by a human."
+    )
+    labels = {
+        "source_missing": "Source file missing",
+        "pending_extraction": "Pending extraction",
+        "pending_ground_truth": "Pending independent ground truth",
+        "pending_evaluation": "Ready for field alignment",
+        "complete": "Evaluation complete",
+    }
+    st.table(
+        [
+            {
+                "Report": item.filename,
+                "Status": labels[item.status],
+                "Extraction revisions": item.extraction_revision_count,
+                "Finalized ground-truth revisions": item.finalized_ground_truth_count,
+                "Evaluation snapshots": item.evaluation_snapshot_count,
+            }
+            for item in checklist
+        ]
+    )
+    pending_count = sum(item.status != "complete" for item in checklist)
+    st.info(
+        f"{pending_count} of {len(checklist)} canonical reports still need "
+        "evaluation work. No annotation or evaluation is created automatically."
+    )
+
+
+def _render_aggregate_metrics(records) -> None:
+    aggregate = aggregate_completed_evaluations(records)
+    st.subheader("Aggregate benchmark metrics")
+    if aggregate.document_sample_size == 0:
+        st.info(
+            "No completed evaluation with present ground-truth fields is available. "
+            "Benchmark accuracy is pending independent annotations."
+        )
+        return
+    columns = st.columns(5)
+    columns[0].metric(
+        "Exact field accuracy",
+        _percentage(aggregate.exact_string_accuracy),
+    )
+    columns[1].metric(
+        "Normalized accuracy",
+        _percentage(aggregate.field_specific_normalized_accuracy),
+    )
+    columns[2].metric(
+        "Missing-field rate",
+        _percentage(aggregate.missing_field_rate),
+    )
+    columns[3].metric(
+        "Wrong-field flag rate",
+        _percentage(aggregate.wrong_field_flag_rate),
+    )
+    columns[4].metric(
+        "False-positive flag rate",
+        _percentage(aggregate.false_positive_flag_rate),
+    )
+    st.caption(
+        f"Sample size: {aggregate.document_sample_size} document(s) · "
+        f"Evaluated fields: {aggregate.evaluated_field_count} · "
+        f"Latest complete snapshots: {aggregate.snapshot_count}"
+    )
+    st.write(
+        f"Mean automated processing per page: "
+        f"{_duration(aggregate.processing_time_per_page_ms)} "
+        f"({aggregate.processing_time_document_count} document(s))."
+    )
+    st.write(
+        f"Mean human-review active time: "
+        f"{_duration(aggregate.human_review_active_duration_ms)} "
+        f"({aggregate.human_review_document_count} document(s))."
+    )

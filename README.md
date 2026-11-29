@@ -49,6 +49,8 @@ The isolated OCR service has its own dependencies in
     annotation of original reports.
   - `review/`: local Streamlit workflow for human review of extraction
     records, with append-only event persistence.
+  - `evaluation/`: field alignment, metric calculation, and immutable local
+    evaluation snapshots.
   - `validation/`: Pydantic v2 contracts for extraction, ground truth, review,
     and evaluation records, including validation of the local extraction
     artifact.
@@ -58,11 +60,13 @@ The isolated OCR service has its own dependencies in
 - `data/raw/`: placeholder for source reports.
 - `data/processed/`: placeholder for generated intermediate data.
 - `data/ground_truth/`: local finalized annotation records (Git-ignored).
+- `data/evaluations/`: local immutable evaluation snapshots (Git-ignored).
 - `data/exports/`: placeholder for exported records.
 - `streamlit_app.py`: entry point for the local annotation interface.
 - `review_app.py`: entry point for the local human-review interface.
+- `evaluation_app.py`: entry point for the evaluation interface.
 - `tests/`: unit tests for preprocessing, the OCR client, data contracts, and
-  the blinded annotation and human-review workflows.
+  the blinded annotation, human-review, and evaluation workflows.
 - `docs/`: placeholder for project documentation.
 
 The preprocessing package contains a standalone image processor, and the OCR
@@ -74,8 +78,8 @@ client and service are not yet wired into the main document workflow.
 **Current status: project scaffold, preprocessing component, OCR client,
 containerized OCR service, versioned Pydantic data contracts, a local blinded
 ground-truth annotation workflow, and a local append-only human-review
-workflow.** The `report_002` extraction artifact validates against the
-extraction contract. Evaluation workflows are not implemented.
+workflow, and a local evaluation workflow.** The `report_002` extraction
+artifact validates against the extraction contract.
 
 The OCR client accepts image bytes, preprocesses them, sends the resulting PNG
 to the Docker service, and returns typed text, word confidence, and
@@ -110,6 +114,39 @@ its label, page, and optional source location in the event's `reason` because
 the current review contract has no dedicated missed-field label/reference
 properties. Reviewer identity is self-reported, not authenticated.
 
+The evaluation UI compares an extraction with a selected completed
+ground-truth revision and saves only after explicit finalization. It uses exact
+normalized labels for automatic alignment (not fuzzy matching), uses
+ground-truth occurrence plus source reading order for unambiguous repeated
+labels, and requires manual choices when alignment is ambiguous. Only
+ground-truth fields marked `present` are value-eligible; other statuses are
+excluded from value accuracy. Unmatched predictions and missed eligible
+fields remain separate alignments. Component name, material, and NDT method
+use only Unicode compatibility normalization, surrounding-whitespace removal,
+whitespace collapse, and case folding; other fields use exact identity
+comparison. The evaluation record stores the per-field normalization method.
+Evaluation records use schema version `1.1.0` to persist normalization
+provenance and reasons for null metrics; existing extraction, ground-truth, and
+review records remain on schema version `1.0.0`.
+
+Accuracy denominators include every present ground-truth field, including
+misses. Wrong-field flag rate uses incorrect predictions (matched-wrong and
+unmatched) as its denominator; missed fields have no prediction to flag.
+False-positive flag rate uses correctly extracted fields and requires
+independent `human_review_required` values for all of them. Null metrics and
+unavailable durations carry stored explanatory reasons. Total processing
+duration uses the extraction's measured total, or the sum of all four measured
+stages when the total is absent; per-page time divides that value by page
+count. Human active-review time is calculated separately from review events
+and is unavailable if no review record exists or any event duration is missing.
+Unreconstructed tables are tracked but excluded from field metrics.
+
+Run the local evaluation interface from the project root with:
+
+```powershell
+python -m streamlit run evaluation_app.py
+```
+
 Run the local review interface from the project root with:
 
 ```powershell
@@ -122,5 +159,5 @@ Run the local annotation interface from the project root with:
 python -m streamlit run streamlit_app.py
 ```
 
-Document ingestion/orchestration, field extraction, evaluation, and exports
-remain planned work.
+Document ingestion/orchestration, field extraction, and exports remain planned
+work.

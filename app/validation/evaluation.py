@@ -16,6 +16,8 @@ from app.validation.types import (
     NonNegativeInt,
 )
 
+EvaluationSchemaVersion = Literal["1.0.0", "1.1.0"]
+
 
 class FieldAlignment(ContractModel):
     alignment_status: Literal[
@@ -30,6 +32,7 @@ class FieldAlignment(ContractModel):
     flagging_outcome: Literal[
         "true_positive", "false_positive", "false_negative", "true_negative"
     ] | None = None
+    normalization_method: Literal["identity_exact", "casefold_whitespace"] | None = None
 
     @model_validator(mode="after")
     def ids_match_alignment_status(self) -> "FieldAlignment":
@@ -54,6 +57,11 @@ class FieldAlignment(ContractModel):
             }[(self.predicted_review_required, self.ground_truth_review_required)]
             if self.flagging_outcome != expected:
                 raise ValueError("flagging_outcome conflicts with the review flags")
+        if (
+            self.normalization_method is not None
+            and self.alignment_status != "matched"
+        ):
+            raise ValueError("normalization_method is only valid for matched fields")
         return self
 
 
@@ -91,6 +99,7 @@ class EvaluationMetrics(ContractModel):
 
 
 class EvaluationRecord(ContractRecord):
+    schema_version: EvaluationSchemaVersion
     record_type: Literal["evaluation"]
     evaluation_record_id: Annotated[StrictStr, Field(min_length=1)]
     extraction_record_id: Annotated[StrictStr, Field(min_length=1)]
@@ -102,6 +111,29 @@ class EvaluationRecord(ContractRecord):
     processing_time_per_page_ms: NonNegativeFloat | None = None
     human_review_active_duration_ms: NonNegativeInt | None = None
     metrics: EvaluationMetrics | None = None
+    metric_unavailability_reasons: dict[StrictStr, StrictStr] = Field(
+        default_factory=dict
+    )
+
+    @field_validator("metric_unavailability_reasons")
+    @classmethod
+    def validates_metric_reasons(
+        cls,
+        value: dict[str, str],
+    ) -> dict[str, str]:
+        supported_metrics = {
+            "exact_string_accuracy",
+            "field_specific_normalized_accuracy",
+            "wrong_field_flag_rate",
+            "false_positive_flag_rate",
+            "processing_time_per_page_ms",
+            "human_review_active_duration_ms",
+        }
+        if set(value) - supported_metrics:
+            raise ValueError("metric unavailability reason names an unsupported metric")
+        if any(not name.strip() or not reason.strip() for name, reason in value.items()):
+            raise ValueError("metric unavailability reasons must be non-empty")
+        return value
 
     @field_validator("processing_time_per_page_ms", mode="before")
     @classmethod
@@ -149,6 +181,32 @@ class EvaluationRecord(ContractRecord):
                 raise ValueError("missed field count does not match alignments")
             if self.metrics.unmatched_predictions != unmatched_predictions:
                 raise ValueError("unmatched prediction count does not match alignments")
+            measured_values = {
+                "exact_string_accuracy": self.metrics.exact_string_accuracy,
+                "field_specific_normalized_accuracy": (
+                    self.metrics.field_specific_normalized_accuracy
+                ),
+                "wrong_field_flag_rate": self.metrics.wrong_field_flag_rate,
+                "false_positive_flag_rate": self.metrics.false_positive_flag_rate,
+                "processing_time_per_page_ms": self.processing_time_per_page_ms,
+                "human_review_active_duration_ms": (
+                    self.human_review_active_duration_ms
+                ),
+            }
+            for name, value in measured_values.items():
+                reason = self.metric_unavailability_reasons.get(name)
+                if value is None and (reason is None or not reason.strip()):
+                    raise ValueError(
+                        f"null {name} requires a metric unavailability reason"
+                    )
+                if value is not None and reason is not None:
+                    raise ValueError(
+                        f"available {name} cannot have an unavailability reason"
+                    )
         elif self.metrics is not None:
             raise ValueError("metrics cannot be reported before evaluation is complete")
+        elif self.metric_unavailability_reasons:
+            raise ValueError(
+                "metric unavailability reasons cannot be reported before evaluation is complete"
+            )
         return self

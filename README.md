@@ -47,6 +47,8 @@ The isolated OCR service has its own dependencies in
   - `extraction/`: planned structured-field extraction.
   - `annotation/`: local Streamlit workflow for independent ground-truth
     annotation of original reports.
+  - `review/`: local Streamlit workflow for human review of extraction
+    records, with append-only event persistence.
   - `validation/`: Pydantic v2 contracts for extraction, ground truth, review,
     and evaluation records, including validation of the local extraction
     artifact.
@@ -58,8 +60,9 @@ The isolated OCR service has its own dependencies in
 - `data/ground_truth/`: local finalized annotation records (Git-ignored).
 - `data/exports/`: placeholder for exported records.
 - `streamlit_app.py`: entry point for the local annotation interface.
+- `review_app.py`: entry point for the local human-review interface.
 - `tests/`: unit tests for preprocessing, the OCR client, data contracts, and
-  the blinded annotation workflow.
+  the blinded annotation and human-review workflows.
 - `docs/`: placeholder for project documentation.
 
 The preprocessing package contains a standalone image processor, and the OCR
@@ -69,10 +72,10 @@ client and service are not yet wired into the main document workflow.
 ## Development status
 
 **Current status: project scaffold, preprocessing component, OCR client,
-containerized OCR service, versioned Pydantic data contracts, and a local
-blinded ground-truth annotation workflow.** The `report_002` extraction
-artifact validates against the extraction contract. Review-event storage and
-evaluation workflows are not implemented.
+containerized OCR service, versioned Pydantic data contracts, a local blinded
+ground-truth annotation workflow, and a local append-only human-review
+workflow.** The `report_002` extraction artifact validates against the
+extraction contract. Evaluation workflows are not implemented.
 
 The OCR client accepts image bytes, preprocesses them, sends the resulting PNG
 to the Docker service, and returns typed text, word confidence, and
@@ -94,11 +97,30 @@ evidence or extraction predictions. Document IDs use the existing `report_002`
 ID for that exact source-byte version and content hashes for other source
 versions.
 
+The review UI runs separately from the annotation interface. It lists
+validated extraction records from `data/extracted/`, loads the corresponding
+original source from `data/raw/`, and displays field predictions, OCR
+confidence, confidence flags, page/source boxes, and prior review events.
+Reviewers explicitly start the active-time timer and submit each action
+individually. Events are Pydantic-validated and stored under
+`data/reviews/{document_id}/{review_record_id}.json`; writes are locked and
+existing event history is preserved through atomic updates. Review and
+evaluation data are Git-ignored. A manually transcribed missed field records
+its label, page, and optional source location in the event's `reason` because
+the current review contract has no dedicated missed-field label/reference
+properties. Reviewer identity is self-reported, not authenticated.
+
+Run the local review interface from the project root with:
+
+```powershell
+python -m streamlit run review_app.py
+```
+
 Run the local annotation interface from the project root with:
 
 ```powershell
 python -m streamlit run streamlit_app.py
 ```
 
-Document ingestion/orchestration, field extraction, review-event workflows,
-evaluation, and exports remain planned work.
+Document ingestion/orchestration, field extraction, evaluation, and exports
+remain planned work.

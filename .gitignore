@@ -35,6 +35,10 @@ data/processed/*
 data/ground_truth/*
 !data/ground_truth/.gitkeep
 data/extracted/
+data/reviews/*
+!data/reviews/.gitkeep
+data/evaluations/*
+!data/evaluations/.gitkeep
 data/exports/*
 !data/exports/.gitkeep
 /exports/*

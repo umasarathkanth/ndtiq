@@ -2,6 +2,7 @@ import streamlit as st
 
 from app.annotation.ui import render_app as render_annotation_app
 from app.evaluation.ui import render_evaluation_app
+from app.export_ui import render_export_page
 from app.processing_ui import render_processing_page
 from app.review.ui import render_review_app
 
@@ -31,10 +32,7 @@ def render_unified_app() -> None:
     elif selected_page == "Evaluation":
         render_evaluation_app()
     else:
-        st.header("Export")
-        st.info(
-            "JSON and CSV export are planned. No export files are created by this page yet."
-        )
+        render_export_page()
 
 
 render_unified_app()

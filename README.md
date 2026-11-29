@@ -187,7 +187,7 @@ OCR confidence and review recommendations; candidates are not marked as
 verified. Ground Truth Annotation
 continues to load only original source documents and does not display
 predictions. Human Review and Evaluation route to their existing workflows.
-Export is currently a navigation placeholder and creates no files.
+Export provides in-memory downloads of exact stored record revisions.
 
 For an actual local Docker OCR smoke test using only a synthetic page, see
 [`docs/pipeline-smoke-test.md`](docs/pipeline-smoke-test.md). Automated tests
@@ -219,5 +219,23 @@ Run the local annotation interface from the project root with:
 python -m streamlit run streamlit_app.py
 ```
 
-JSON and CSV exports remain planned work. UT field extraction is conservative
-and requires human verification.
+## Export
+
+From the unified application, choose **Export**, then select a document, record
+type, exact record revision, and format. The interface supports JSON downloads
+for extraction, ground-truth, human-review, and evaluation records. JSON
+preserves the complete validated record, including its IDs, timestamps, schema
+version, evidence, and relationships. Downloads are generated in memory and do
+not modify stored records.
+
+Extraction records also support a UTF-8-with-BOM CSV download with one row per
+extracted field. It includes field labels and values, confidence and review
+recommendation data, page and bounding-box coordinates, and source word indices
+encoded as a JSON array. Empty CSV cells represent null or unavailable values.
+CSV is a field-level view and does not include the full OCR snapshot, tables,
+unstructured observations, or all record metadata; JSON is the full-fidelity
+format. The CSV's `extracted_value` always comes from the immutable extraction
+revision. Human corrections remain in separate review records and are not
+substituted into the extraction CSV.
+
+UT field extraction is conservative and requires human verification.

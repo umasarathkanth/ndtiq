@@ -29,6 +29,11 @@ class ReviewStore:
             storage_directory or PROJECT_ROOT / "data" / "reviews"
         ).resolve()
 
+    def records_for_document(self, document_id: str) -> list[ReviewRecord]:
+        return [
+            record for _, record in self._records_for_document(document_id)
+        ]
+
     def get_for_extraction(
         self,
         document_id: str,

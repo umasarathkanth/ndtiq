@@ -407,28 +407,29 @@ class UnifiedStreamlitTests(unittest.TestCase):
         self.assertTrue(app.button[0].disabled)
         save_source.assert_not_called()
 
-    def test_unified_navigation_and_export_placeholder_render(self) -> None:
-        app = AppTest.from_file(str(ROOT / "app" / "streamlit_app.py")).run()
+    def test_unified_navigation_and_export_page_render(self) -> None:
+        with patch("app.export_ui.ExportRepository") as export_repository:
+            export_repository.return_value.list_document_ids.return_value = []
+            app = AppTest.from_file(str(ROOT / "app" / "streamlit_app.py")).run()
+            self.assertFalse(app.exception)
+            navigation = app.sidebar.radio[0]
+            self.assertEqual(
+                navigation.options,
+                [
+                    "Document Processing",
+                    "Ground Truth Annotation",
+                    "Human Review",
+                    "Evaluation",
+                    "Export",
+                ],
+            )
+            self.assertEqual(app.header[0].value, "Document Processing")
 
-        self.assertFalse(app.exception)
-        navigation = app.sidebar.radio[0]
-        self.assertEqual(
-            navigation.options,
-            [
-                "Document Processing",
-                "Ground Truth Annotation",
-                "Human Review",
-                "Evaluation",
-                "Export",
-            ],
-        )
-        self.assertEqual(app.header[0].value, "Document Processing")
-
-        navigation.set_value("Export").run()
-        self.assertFalse(app.exception)
-        self.assertTrue(
-            any("No export files are created" in item.value for item in app.info)
-        )
+            navigation.set_value("Export").run()
+            self.assertFalse(app.exception)
+            self.assertTrue(
+                any("No extraction, ground-truth" in item.value for item in app.info)
+            )
 
     def test_annotation_route_does_not_render_predictions(self) -> None:
         with patch("app.annotation.ui.RawSourceRepository") as repository:

@@ -11,6 +11,7 @@ from app.annotation.storage import (
     GroundTruthStore,
     RecordConflictError,
 )
+from app.source_viewer import render_source_viewer
 from app.validation.types import BoundingBox, SourceReference
 
 VALUE_STATUSES = ("present", "illegible", "not_present", "not_applicable")
@@ -99,11 +100,10 @@ def render_app() -> None:
                 key=f"annotation_view_page_{source.document_id}",
             )
             page = source.pages[page_number - 1]
-            st.caption("Select the preview to open the page at full size.")
-            st.image(
-                page.image_bytes,
-                caption=f"{source.filename} — page {page.page_number}",
-                width="stretch",
+            st.caption("Use the preview controls to zoom and pan the report.")
+            render_source_viewer(
+                page,
+                alt_text=f"{source.filename}, page {page.page_number}",
             )
 
     with annotation_column:

@@ -11,11 +11,11 @@ from app.review.storage import (
     ReviewWriteConflictError,
 )
 from app.review.workflow import ReviewWorkflow
+from app.source_viewer import render_source_viewer
 from app.validation.extraction import ExtractionField, ExtractionRecord
 from app.validation.review import ReviewEvent, ReviewRecord
 from app.validation.types import ReviewAction
 
-PREVIEW_BASE_WIDTH_PX = 440
 PANE_HEIGHT_PX = 700
 VALUE_ACTIONS = {
     ReviewAction.CORRECTED.value,
@@ -126,22 +126,9 @@ def render_review_app() -> None:
             )
             page = source.pages[page_number - 1]
             st.caption(f"Current page: {page.page_number} of {len(source.pages)}")
-            zoom_percent = st.slider(
-                "Preview zoom",
-                min_value=50,
-                max_value=150,
-                value=100,
-                step=25,
-                format="%d%%",
-                key=f"review_zoom_{selected_key}",
-            )
-            width = round(
-                min(page.width_px, PREVIEW_BASE_WIDTH_PX) * zoom_percent / 100
-            )
-            st.image(
-                page.image_bytes,
-                caption=f"{source.filename} — page {page.page_number}",
-                width=max(1, width),
+            render_source_viewer(
+                page,
+                alt_text=f"{source.filename}, page {page.page_number}",
             )
 
     with review_column:

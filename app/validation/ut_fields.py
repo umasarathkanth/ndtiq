@@ -20,18 +20,22 @@ _DATE_PATTERN = re.compile(
 _DATE_TEXT_FORMATS = (
     "%d %B %Y",
     "%d %b %Y",
+    "%a, %d %b %Y",
     "%B %d, %Y",
     "%b %d, %Y",
 )
 _RESULT_TERMS = re.compile(
     r"\b(pass(?:ed)?|fail(?:ed)?|accept(?:ed|able)?|reject(?:ed)?|"
     r"satisfactory|unsatisfactory|sound|defect(?:ive)?|"
-    r"no relevant indication|relevant indication)\b",
+    r"no relevant indication|no recordable indication|no indication|"
+    r"no significant defects?|relevant indication)\b",
     re.IGNORECASE,
 )
 _UT_TERMS = re.compile(
     r"\bultrasonic(?: testing| examination| inspection)?\b"
-    r"|\but\b|\bpaut\b|\btofd\b",
+    r"|\but\b|\bpaut\b|\btofd\b|\bpulse echo\b|\bangle beam\b"
+    r"|\bstraight beam\b|\bshear wave\b|\blongitudinal waves?\b"
+    r"|\bcontact method\b|\bphased array\b",
     re.IGNORECASE,
 )
 _OTHER_NDT_TERMS = re.compile(
@@ -40,6 +44,34 @@ _OTHER_NDT_TERMS = re.compile(
     re.IGNORECASE,
 )
 _PLACEHOLDERS = {"unknown", "n/a", "na", "nil", "none", "not specified", "—", "-"}
+_NON_VALUE_HEADINGS = {
+    "calibration block",
+    "cable length",
+    "class",
+    "dac reference db",
+    "defect length",
+    "echo height",
+    "indication rating",
+    "material",
+    "materials",
+    "method",
+    "remarks",
+    "remark",
+    "result",
+    "results",
+    "type",
+    "type thickness",
+    "wedge detail",
+    "wedge details",
+}
+_MATERIAL_INDICATORS = re.compile(
+    r"\b(carbon steel|stainless steel|mild steel|alloy steel|steel|"
+    r"alumin(?:ium|um)|copper|brass|titanium|nickel|iron|bronze)\b"
+    r"|\b(?:cs|ss|s\d{2,4}[a-z0-9]*|a\d{2,4}[a-z0-9]*|p\d{1,2}|"
+    r"[234]\d{2}[a-z]{0,2})\b"
+    r"|\b(?:astm|asme|aisi|sa|en|api|is)\s*[-:]?\s*[a-z]?\d[a-z0-9.-]*\b",
+    re.IGNORECASE,
+)
 
 
 def validate_ut_value(field_key: str, value: str | None) -> FieldValidation:
@@ -48,6 +80,9 @@ def validate_ut_value(field_key: str, value: str | None) -> FieldValidation:
 
     text = value.strip()
     normalized_key = field_key.casefold().strip()
+    normalized_text = re.sub(r"[^a-z0-9]+", " ", text.casefold()).strip()
+    if normalized_text in _NON_VALUE_HEADINGS:
+        return _warning("The associated OCR text looks like a report/table heading, not a value.")
     if normalized_key == "inspection_date":
         return _validate_date(text)
     if normalized_key == "inspection_id":
@@ -61,10 +96,12 @@ def validate_ut_value(field_key: str, value: str | None) -> FieldValidation:
             return _warning("Component name is unusually short; verify the source.")
         return _valid()
     if normalized_key == "material":
-        if _is_placeholder(text) or not any(character.isalnum() for character in text):
+        if _is_placeholder(text):
             return _warning("Material is missing or looks like a placeholder.")
-        if len(text) < 2:
-            return _warning("Material value is unusually short; verify the source.")
+        if not _MATERIAL_INDICATORS.search(text):
+            return _warning(
+                "The value does not clearly identify a material or material grade."
+            )
         return _valid()
     if normalized_key == "ndt_method":
         has_ut = bool(_UT_TERMS.search(text))

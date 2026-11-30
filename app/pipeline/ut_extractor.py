@@ -29,34 +29,53 @@ _FIELD_SPECS = (
             ("report", "number"),
             ("report", "no"),
             ("report", "id"),
+            ("ref", "no"),
+            ("doc", "no"),
         ),
     ),
     _FieldSpec(
         "inspection_date",
         (
             ("inspection", "date"),
+            ("report", "date"),
             ("date", "of", "inspection"),
+            ("date", "of", "testing"),
             ("examination", "date"),
             ("date", "of", "examination"),
+            ("test", "date"),
         ),
     ),
     _FieldSpec(
         "component_name",
         (
             ("component", "name"),
+            ("test", "component"),
             ("component",),
+            ("name", "of", "part"),
+            ("part", "description"),
             ("part", "name"),
             ("test", "object"),
         ),
     ),
     _FieldSpec(
         "material",
-        (("material", "grade"), ("material",)),
+        (
+            ("material", "grade"),
+            ("material", "type"),
+            ("material", "spec"),
+            ("materials",),
+            ("material",),
+        ),
     ),
     _FieldSpec(
         "ndt_method",
         (
             ("ndt", "method"),
+            ("method", "of", "testing"),
+            ("method", "testing"),
+            ("inspection", "technique"),
+            ("examination", "technique"),
+            ("inspection", "method"),
             ("test", "method"),
             ("testing", "method"),
             ("method",),
@@ -67,12 +86,33 @@ _FIELD_SPECS = (
         (
             ("inspection", "result"),
             ("examination", "result"),
+            ("examination", "results"),
             ("test", "result"),
+            ("test", "results"),
             ("result",),
+            ("results",),
             ("conclusion",),
         ),
     ),
 )
+
+_LAYOUT_BOUNDARY_LABELS = {
+    "thickness",
+    "range",
+    "remarks",
+    "remark",
+    "class",
+    "probe",
+    "equipment",
+    "type",
+    "date",
+    "method",
+    "material",
+    "materials",
+    "component",
+    "result",
+    "report",
+}
 
 DEFAULT_OCR_CONFIDENCE_THRESHOLD = 60
 
@@ -182,7 +222,26 @@ def extract_ut_candidates(
             for note, severity in notes:
                 review_flags.append(ReviewFlag(flag=note, severity=severity))
 
-    return UTExtraction(fields=tuple(candidates), review_flags=tuple(review_flags))
+        # Collapse identical repeated OCR candidates for the same field.
+    unique_candidates = []
+    seen_candidates = set()
+
+    for candidate in candidates:
+        normalized_value = _normalize_token(candidate.raw_value_ocr or "")
+        key = (candidate.normalized_label, normalized_value)
+
+        if normalized_value and key in seen_candidates:
+            continue
+
+        if normalized_value:
+            seen_candidates.add(key)
+
+        unique_candidates.append(candidate)
+
+    return UTExtraction(
+        fields=tuple(unique_candidates),
+        review_flags=tuple(review_flags),
+    )
 
 
 def _group_visual_lines(words: Sequence[_EvidenceWord]) -> list[_VisualLine]:
@@ -203,7 +262,7 @@ def _group_visual_lines(words: Sequence[_EvidenceWord]) -> list[_VisualLine]:
             for line in lines
             if line.page_number == item.page_number
             and abs(line.center_y - center_y)
-            <= max(2.0, min(line.height, box.height) * 0.6)
+            <= min(11.0, max(3.0, min(line.height, box.height) * 0.9))
         ]
         if possible_lines:
             line = min(
@@ -226,7 +285,15 @@ def _find_label_matches(line: _VisualLine, line_index: int) -> list[_LabelMatch]
             alias_size = len(alias)
             for start in range(len(normalized_words) - alias_size + 1):
                 if tuple(normalized_words[start : start + alias_size]) == alias:
-                    spec_matches.append((start, start + alias_size))
+                    end = start + alias_size
+                    if _plausible_label_context(
+                        spec,
+                        line,
+                        normalized_words,
+                        start,
+                        end,
+                    ):
+                        spec_matches.append((start, end))
 
         selected: list[tuple[int, int]] = []
         for start, end in sorted(
@@ -253,6 +320,51 @@ def _find_label_matches(line: _VisualLine, line_index: int) -> list[_LabelMatch]
     )
 
 
+def _plausible_label_context(
+    spec: _FieldSpec,
+    line: _VisualLine,
+    normalized_words: Sequence[str],
+    start: int,
+    end: int,
+) -> bool:
+    if end - start > 1:
+        return True
+
+    raw_token = line.words[start].word.text.strip()
+    has_delimiter = raw_token.endswith((":", "=", "|")) or (
+        end < len(line.words)
+        and any(
+            delimiter in line.words[end].word.text
+            for delimiter in (":", "=", "|")
+        )
+    )
+    begins_line = start == 0
+    if spec.key == "ndt_method":
+        preceding = normalized_words[max(0, start - 3) : start]
+        if preceding and preceding[-1] in {
+            "pulse",
+            "echo",
+            "contact",
+            "angle",
+            "straight",
+            "longitudinal",
+            "shear",
+        }:
+            return False
+        return begins_line or has_delimiter
+    if spec.key == "material":
+        following = normalized_words[end : end + 4]
+        has_material_evidence = any(
+            token in {"astm", "asme", "aisi", "steel", "cs", "ss"}
+            or re.fullmatch(r"(?:s\d{2,4}[a-z0-9]*|a\d{2,4}[a-z0-9]*|\d{3,4}[a-z]{0,2})", token)
+            for token in following
+        )
+        return begins_line or has_delimiter or has_material_evidence
+    if spec.key == "inspection_result":
+        return has_delimiter or (begins_line and len(normalized_words) <= 3)
+    return begins_line or has_delimiter
+
+
 def _build_candidate(
     *,
     match: _LabelMatch,
@@ -268,14 +380,31 @@ def _build_candidate(
     label_words = [line.words[position] for position in match.word_positions]
     label_ids = {word.word_index for word in label_words}
     label_box = _union_box(label_words)
+    last_label_position = match.word_positions[-1]
     same_line_matches = [
         other
         for other in matches
         if other.line_index == match.line_index
         and other is not match
-        and line.words[other.word_positions[0]].word.bounding_box.x
-        >= label_box.x + label_box.width
+        and other.word_positions[0] > last_label_position
     ]
+    next_label_position = min(
+        (other.word_positions[0] for other in same_line_matches),
+        default=len(line.words),
+    )
+    for position in range(last_label_position + 1, next_label_position):
+        token = _normalize_token(line.words[position].word.text)
+        next_token = (
+            line.words[position + 1].word.text
+            if position + 1 < next_label_position
+            else ""
+        )
+        if token in _LAYOUT_BOUNDARY_LABELS and (
+            line.words[position].word.text.rstrip().endswith((":", "="))
+            or next_token in {":", "="}
+        ):
+            next_label_position = position
+            break
     next_label_x = min(
         (
             line.words[other.word_positions[0]].word.bounding_box.x
@@ -285,12 +414,15 @@ def _build_candidate(
     )
 
     same_line_value_candidates = [
-        item
-        for item in line.words
-        if item.word_index not in label_ids
-        and item.word.bounding_box.x >= label_box.x + label_box.width
-        and (next_label_x is None or item.word.bounding_box.x < next_label_x)
-        and _normalize_token(item.word.text) not in {"", ":", "=", "-", "#"}
+        line.words[position]
+        for position in range(last_label_position + 1, next_label_position)
+        if line.words[position].word_index not in label_ids
+        and (
+            next_label_x is None
+            or line.words[position].word.bounding_box.x < next_label_x
+        )
+        and _normalize_token(line.words[position].word.text)
+        not in {"", ":", "=", "-", "#"}
     ]
     value_words: list[_EvidenceWord] = []
     spatial_gap_truncated = False
@@ -299,8 +431,16 @@ def _build_candidate(
     for item in same_line_value_candidates:
         word_box = item.word.bounding_box
         if word_box.x - previous_right > maximum_word_gap:
-            spatial_gap_truncated = True
-            break
+            if not value_words and _has_delimiter_between(
+                line,
+                label_box.x + label_box.width,
+                word_box.x,
+            ):
+                maximum_word_gap = max(maximum_word_gap, line.height * 9)
+            else:
+                if value_words:
+                    break
+                spatial_gap_truncated = True
         value_words.append(item)
         previous_right = max(previous_right, word_box.x + word_box.width)
 
@@ -334,7 +474,8 @@ def _build_candidate(
                     for other in next_line_matches
                     for position in other.word_positions
                 }
-                and item.word.bounding_box.x >= label_box.x - alignment_tolerance
+                and abs(item.word.bounding_box.x - label_box.x)
+                <= alignment_tolerance
                 and (next_x is None or item.word.bounding_box.x < next_x)
                 and _normalize_token(item.word.text) not in {"", ":", "=", "-", "#"}
             ]
@@ -343,6 +484,22 @@ def _build_candidate(
     source_words = label_words + value_words
     raw_label = " ".join(item.word.text for item in label_words)
     raw_value = " ".join(item.word.text for item in value_words) or None
+    # A section heading is not an inspection result.
+
+    if (
+        match.spec.key == "inspection_result"
+        and _normalize_token(raw_value or "")
+        in {
+            "remarks",
+            "remark",
+            "result",
+            "results",
+            "conclusion",
+            "observations",
+            "observation",
+        }
+    ):
+        raw_value = None
     confidences = [
         item.word.confidence
         for item in source_words
@@ -357,6 +514,12 @@ def _build_candidate(
         else ConfidenceFlag.NORMAL
     )
     field_validation = validate_ut_value(match.spec.key, raw_value)
+    association_uncertain = (
+        repeated
+        or used_next_line
+        or spatial_gap_truncated
+        or confidence_flag != ConfidenceFlag.NORMAL
+    )
 
     notes: list[tuple[str, str]] = []
     note_parts = []
@@ -370,6 +533,10 @@ def _build_candidate(
         notes.append(
             (f"No value associated with OCR label: {match.spec.key}.", "high")
         )
+    if repeated:
+        notes.append(
+            (f"Repeated {match.spec.key} candidates were withheld as ambiguous.", "medium")
+        )
     if used_next_line:
         note_parts.append(
             "Value associated from the next visual line; verify the layout association."
@@ -379,10 +546,10 @@ def _build_candidate(
         )
     if spatial_gap_truncated:
         note_parts.append(
-            "Same-line association stopped at a large horizontal gap; verify adjacent columns."
+            "A large horizontal gap affects the same-line association; verify the adjacent layout."
         )
         notes.append(
-            (f"Separated OCR text was excluded from {match.spec.key} association.", "medium")
+            (f"Large horizontal gap requires review for {match.spec.key}.", "medium")
         )
     if confidence_flag != ConfidenceFlag.NORMAL:
         note_parts.append("OCR confidence is low or unavailable; verify the original document.")
@@ -424,7 +591,11 @@ def _build_candidate(
         label_ocr=raw_label,
         normalized_label=match.spec.key,
         raw_value_ocr=raw_value,
-        extracted_value=raw_value,
+        extracted_value=(
+            raw_value
+            if field_validation.status == "valid" and not association_uncertain
+            else None
+        ),
         page_number=line.page_number,
         bounding_box=bounding_box,
         ocr_confidence=ocr_confidence,
@@ -447,6 +618,19 @@ def _union_box(words: Sequence[_EvidenceWord]) -> BoundingBox:
         item.word.bounding_box.y + item.word.bounding_box.height for item in words
     )
     return BoundingBox(x=left, y=top, width=right - left, height=bottom - top)
+
+
+def _has_delimiter_between(
+    line: _VisualLine,
+    left: int,
+    right: int,
+) -> bool:
+    return any(
+        item.word.bounding_box.x >= left
+        and item.word.bounding_box.x < right
+        and any(delimiter in item.word.text for delimiter in (":", "=", "|"))
+        for item in line.words
+    )
 
 
 def _normalize_token(value: str) -> str:

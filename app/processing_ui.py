@@ -18,6 +18,7 @@ from app.review.storage import (
     ReviewWriteConflictError,
 )
 from app.review.workflow import ReviewWorkflow
+from app.source_viewer import render_source_viewer
 from app.uploads import (
     MAX_UPLOAD_SIZE_BYTES,
     MAX_UPLOAD_SIZE_MB,
@@ -33,7 +34,6 @@ from app.validation.review import ReviewEvent, ReviewRecord
 from app.validation.types import InitialReviewRecommendation, ReviewAction
 from app.validation.ut_fields import validate_ut_value
 
-PREVIEW_BASE_WIDTH_PX = 560
 VALUE_ACTIONS = {
     ReviewAction.CORRECTED.value,
     ReviewAction.MANUALLY_TRANSCRIBED.value,
@@ -134,10 +134,10 @@ def _render_source_preview(source: LoadedSource, *, key_prefix: str) -> None:
         key=f"{key_prefix}_{source.document_id}_page",
     )
     page = source.pages[page_number - 1]
-    st.image(
-        page.image_bytes,
-        caption=f"{source.filename} — page {page.page_number}",
-        width=min(page.width_px, PREVIEW_BASE_WIDTH_PX),
+    st.caption(f"{source.filename} — page {page.page_number}")
+    render_source_viewer(
+        page,
+        alt_text=f"{source.filename}, page {page.page_number}",
     )
 
 

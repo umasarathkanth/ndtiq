@@ -273,9 +273,9 @@ class DocumentProcessingTests(unittest.TestCase):
 
         repeated_result = ocr_result(
             [
-                ("Material", 10, 10, 90.0),
+                ("Material:", 10, 10, 90.0),
                 ("CS", 70, 10, 90.0),
-                ("Material", 150, 10, 90.0),
+                ("Material:", 150, 10, 90.0),
                 ("SS", 220, 10, 90.0),
             ]
         )
@@ -289,6 +289,7 @@ class DocumentProcessingTests(unittest.TestCase):
             if field.normalized_label == "material"
         ]
         self.assertEqual([field.raw_value_ocr for field in material_fields], ["CS", "SS"])
+        self.assertTrue(all(field.extracted_value is None for field in material_fields))
         self.assertTrue(
             all(
                 field.initial_review_recommendation.value == "ambiguous"
@@ -318,7 +319,7 @@ class DocumentProcessingTests(unittest.TestCase):
         )
 
         self.assertEqual(field.raw_value_ocr, "31.02.2025")
-        self.assertEqual(field.extracted_value, "31.02.2025")
+        self.assertIsNone(field.extracted_value)
         self.assertEqual(field.field_validation.status, "warning")
         self.assertTrue(any("calendar date" in item for item in field.field_validation.messages))
         self.assertTrue(
@@ -393,6 +394,7 @@ class DocumentProcessingTests(unittest.TestCase):
         )
 
         self.assertEqual(component.raw_value_ocr, "Tank")
+        self.assertIsNone(component.extracted_value)
         self.assertEqual(component.source_word_indices, [0, 1])
         self.assertEqual(
             component.initial_review_recommendation.value,
@@ -404,7 +406,7 @@ class DocumentProcessingTests(unittest.TestCase):
         result = ocr_result(
             [
                 ("Material", 10, 10, 91.0),
-                ("CS", 70, 10, 92.0),
+                ("CS", 150, 10, 92.0),
                 ("Other", 220, 10, 93.0),
             ]
         )
@@ -419,14 +421,154 @@ class DocumentProcessingTests(unittest.TestCase):
         )
 
         self.assertEqual(material.raw_value_ocr, "CS")
+        self.assertIsNone(material.extracted_value)
         self.assertEqual(material.source_word_indices, [0, 1])
         self.assertEqual(
             material.initial_review_recommendation.value,
             "needs_human_review",
         )
         self.assertTrue(
-            any("Separated OCR text" in flag.flag for flag in record.review_flags)
+            any("Large horizontal gap" in flag.flag for flag in record.review_flags)
         )
+
+    def test_method_value_is_not_mistaken_for_a_second_method_label(self) -> None:
+        result = ocr_result(
+            [
+                ("METHOD", 10, 10, 95.0),
+                ("OF", 58, 10, 95.0),
+                ("TESTING:", 76, 10, 95.0),
+                ("Pulse", 134, 10, 95.0),
+                ("Echo", 170, 10, 95.0),
+                ("Method", 200, 10, 95.0),
+            ],
+            "METHOD OF TESTING: Pulse Echo Method",
+        )
+
+        record = self.service(lambda _page: self.timed(result)).process_bytes(
+            "method-label.png",
+            image_bytes(),
+        )
+        method_fields = [
+            field
+            for section in record.sections
+            for field in section.fields
+            if field.normalized_label == "ndt_method"
+        ]
+
+        self.assertEqual(len(method_fields), 1)
+        self.assertEqual(method_fields[0].label_ocr, "METHOD OF TESTING:")
+        self.assertEqual(method_fields[0].raw_value_ocr, "Pulse Echo Method")
+        self.assertEqual(method_fields[0].extracted_value, "Pulse Echo Method")
+
+    def test_explicit_label_delimiter_supports_a_wider_value_gap(self) -> None:
+        result = ocr_result(
+            [
+                ("Method", 10, 10, 95.0),
+                ("Testing", 58, 10, 95.0),
+                ("|:", 120, 10, 95.0),
+                ("Pulse", 150, 10, 95.0),
+                ("Echo", 186, 10, 95.0),
+                ("Method", 216, 10, 95.0),
+            ],
+            "Method Testing |: Pulse Echo Method",
+        )
+
+        record = self.service(lambda _page: self.timed(result)).process_bytes(
+            "delimited-method.png",
+            image_bytes(),
+        )
+        method = next(
+            field
+            for section in record.sections
+            for field in section.fields
+            if field.normalized_label == "ndt_method"
+        )
+
+        self.assertEqual(method.raw_value_ocr, "Pulse Echo Method")
+        self.assertEqual(method.extracted_value, "Pulse Echo Method")
+        self.assertEqual(method.initial_review_recommendation.value, "pending_review")
+
+    def test_small_vertical_baseline_differences_stay_on_the_same_visual_line(self) -> None:
+        result = ocr_result(
+            [
+                ("Material:", 10, 10, 95.0),
+                ("CS", 80, 18, 95.0),
+            ],
+            "Material: CS",
+        )
+
+        record = self.service(lambda _page: self.timed(result)).process_bytes(
+            "baseline-offset.png",
+            image_bytes(),
+        )
+        material = next(
+            field
+            for section in record.sections
+            for field in section.fields
+            if field.normalized_label == "material"
+        )
+
+        self.assertEqual(material.raw_value_ocr, "CS")
+        self.assertEqual(material.extracted_value, "CS")
+
+    def test_table_headings_are_not_extracted_as_an_inspection_result(self) -> None:
+        result = ocr_result(
+            [
+                ("Indication", 10, 10, 93.0),
+                ("Rating", 76, 10, 93.0),
+                ("Class", 120, 10, 93.0),
+                ("Echo", 170, 10, 93.0),
+                ("Height", 200, 10, 93.0),
+                ("Result", 210, 10, 93.0),
+                ("Remarks", 250, 10, 93.0),
+            ],
+            "Indication Rating Class Echo Height Result Remarks",
+        )
+
+        record = self.service(lambda _page: self.timed(result)).process_bytes(
+            "result-heading.png",
+            image_bytes(),
+        )
+        result_fields = [
+            field
+            for section in record.sections
+            for field in section.fields
+            if field.normalized_label == "inspection_result"
+        ]
+
+        self.assertEqual(result_fields, [])
+        self.assertTrue(
+            any(
+                "Expected UT field label not found: inspection_result"
+                in flag.flag
+                for flag in record.review_flags
+            )
+        )
+
+    def test_non_value_material_heading_is_preserved_as_raw_but_not_extracted(self) -> None:
+        result = ocr_result(
+            [
+                ("Material:", 10, 10, 95.0),
+                ("Wedge", 80, 10, 95.0),
+                ("Detail", 120, 10, 95.0),
+            ],
+            "Material: Wedge Detail",
+        )
+
+        record = self.service(lambda _page: self.timed(result)).process_bytes(
+            "material-heading.png",
+            image_bytes(),
+        )
+        material = next(
+            field
+            for section in record.sections
+            for field in section.fields
+            if field.normalized_label == "material"
+        )
+
+        self.assertEqual(material.raw_value_ocr, "Wedge Detail")
+        self.assertIsNone(material.extracted_value)
+        self.assertEqual(material.field_validation.status, "warning")
 
     def test_records_are_validated_saved_immutably_and_repeated_runs_get_new_ids(self) -> None:
         source = image_bytes()
